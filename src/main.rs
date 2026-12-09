@@ -95,6 +95,10 @@ fn parse_args() -> Result<CliArgs, String> {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
+            "-V" | "--version" => {
+                println!("clearway {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             other if other.starts_with('-') && other != "-" => {
                 return Err(format!("unknown flag '{other}'"));
             }
@@ -111,7 +115,7 @@ fn parse_args() -> Result<CliArgs, String> {
 }
 
 const USAGE: &str = "\
-Usage: clearway <html-or-ir-json|-> [--ir] [--json] [--sarif] [--rules] [--tags <list>] [--all-rules] [--profile <standard|act>] [--bench <n>] [-h|--help]
+Usage: clearway <html-or-ir-json|-> [--ir] [--json] [--sarif] [--rules] [--tags <list>] [--all-rules] [--profile <standard|act>] [--bench <n>] [-h|--help] [-V|--version]
 
 Options:
   --ir                  Parse input as serialized Document IR JSON instead of HTML
@@ -122,7 +126,8 @@ Options:
   --all-rules           Include rules that are disabled by default
   --profile <standard|act>  Profile: 'standard' (default, flags placeholder-only inputs) or 'act' (allows placeholder fallback on label)
   --bench <n>           Run <n> audit iterations and report timing (us/audit)
-  -h, --help            Print usage information and exit";
+  -h, --help            Print usage information and exit
+  -V, --version         Print version information and exit";
 
 fn read_input(path: &str) -> Result<String, String> {
     if path == "-" {
