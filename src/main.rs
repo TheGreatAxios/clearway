@@ -1,10 +1,11 @@
 //! Thin CLI wrapper around the pure-Rust `clearway` library.
 //!
 //! Usage:
-//!   `clearway <html-or-ir-json|-> [--ir] [--json] [--sarif] [--rules] [--tags <list>] [--all-rules] [--profile <standard|act>] [--bench <n>]`
+//!   `clearway <html-or-ir-json|-> [--ir] [--json] [--sarif] [--markdown] [--rules] [--tags <list>] [--all-rules] [--profile <standard|act>] [--bench <n>]`
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::hint::black_box;
 use std::io::{self, Read};
@@ -22,6 +23,7 @@ struct CliArgs {
     is_ir: bool,
     json: bool,
     sarif: bool,
+    markdown: bool,
     list_rules: bool,
     tags: Option<Vec<String>>,
     all_rules: bool,
@@ -36,6 +38,7 @@ fn parse_args() -> Result<CliArgs, String> {
         is_ir: false,
         json: false,
         sarif: false,
+        markdown: false,
         list_rules: false,
         tags: None,
         all_rules: false,
@@ -48,6 +51,7 @@ fn parse_args() -> Result<CliArgs, String> {
             "--ir" => parsed.is_ir = true,
             "--json" => parsed.json = true,
             "--sarif" => parsed.sarif = true,
+            "--markdown" => parsed.markdown = true,
             "--rules" => parsed.list_rules = true,
             "--all-rules" => parsed.all_rules = true,
             "--tags" => {
@@ -115,12 +119,13 @@ fn parse_args() -> Result<CliArgs, String> {
 }
 
 const USAGE: &str = "\
-Usage: clearway <html-or-ir-json|-> [--ir] [--json] [--sarif] [--rules] [--tags <list>] [--all-rules] [--profile <standard|act>] [--bench <n>] [-h|--help] [-V|--version]
+Usage: clearway <html-or-ir-json|-> [--ir] [--json] [--sarif] [--markdown] [--rules] [--tags <list>] [--all-rules] [--profile <standard|act>] [--bench <n>] [-h|--help] [-V|--version]
 
 Options:
   --ir                  Parse input as serialized Document IR JSON instead of HTML
   --json                Emit machine-readable JSON output
   --sarif               Emit SARIF 2.1.0 JSON for GitHub Code Scanning / PR annotations
+  --markdown            Emit GitHub-flavored Markdown report
   --rules               List all built-in accessibility rules and exit
   --tags <comma-list>   Run only rules matching at least one tag (e.g. wcag2a,wcag2aa)
   --all-rules           Include rules that are disabled by default
@@ -188,6 +193,65 @@ fn run_bench(raw: &str, is_ir: bool, iterations: usize, options: &AuditOptions) 
         );
     }
     ExitCode::SUCCESS
+}
+
+fn escape_md_cell(value: &str) -> String {
+    value.replace(['\r', '\n'], " ").replace('|', "\\|")
+}
+
+fn format_markdown_report(report: &AuditReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# Clearway Accessibility Report\n");
+    let _ = writeln!(
+        out,
+        "**Summary:** {} violation(s), {} warning(s), {} incomplete across {} rules ({} elements checked)\n",
+        report.summary.violations,
+        report.summary.warnings,
+        report.summary.incomplete,
+        report.summary.rules_run,
+        report.summary.nodes_checked
+    );
+
+    if report.violations.is_empty() {
+        let _ = writeln!(out, "No violations or warnings found.");
+    } else {
+        let _ = writeln!(out, "| Rule | Level | Impact | Selector | Message |");
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+        for v in &report.violations {
+            let level = match v.level {
+                RuleLevel::Error => "ERROR",
+                RuleLevel::Warn => "WARN",
+                RuleLevel::Off => "OFF",
+            };
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {:?} | `{}` | {} |",
+                escape_md_cell(&v.rule_id),
+                level,
+                v.impact,
+                escape_md_cell(&v.selector),
+                escape_md_cell(&v.help),
+            );
+        }
+    }
+
+    if !report.incomplete.is_empty() {
+        let _ = writeln!(out, "\n## Needs Review\n");
+        let _ = writeln!(out, "| Rule | Impact | Selector | Message |");
+        let _ = writeln!(out, "| --- | --- | --- | --- |");
+        for v in &report.incomplete {
+            let _ = writeln!(
+                out,
+                "| `{}` | {:?} | `{}` | {} |",
+                escape_md_cell(&v.rule_id),
+                v.impact,
+                escape_md_cell(&v.selector),
+                escape_md_cell(&v.help),
+            );
+        }
+    }
+
+    out
 }
 
 fn print_text_report(report: &AuditReport) {
@@ -313,6 +377,8 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    } else if args.markdown {
+        print!("{}", format_markdown_report(&report));
     } else {
         print_text_report(&report);
     }
@@ -321,5 +387,24 @@ fn main() -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_markdown_report;
+    use clearway::{AuditOptions, audit_html};
+
+    #[test]
+    fn formats_markdown_report_with_summary_and_violation_table() {
+        let html = r#"<!doctype html><html><head><title>Test</title></head><body><main><img src="a.png"></main></body></html>"#;
+        let report = audit_html(html, &AuditOptions::default());
+        let md = format_markdown_report(&report);
+
+        assert!(md.starts_with("# Clearway Accessibility Report\n"));
+        assert!(md.contains("**Summary:**"));
+        assert!(md.contains("| Rule | Level | Impact | Selector | Message |"));
+        assert!(md.contains("`image-alt`"));
+        assert!(md.contains("`html-has-lang`"));
     }
 }
