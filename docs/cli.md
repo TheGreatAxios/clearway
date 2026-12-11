@@ -3,24 +3,36 @@
 ## Usage
 
 ```sh
-clearway <html-or-ir-json|-> [OPTIONS]
+clearway [OPTIONS] [INPUT]
 ```
 
-Pass a local file path or `-` to read HTML5 (or Document IR JSON when `--ir` is set) from standard input.
+Pass a local file path or `-` to read HTML5 (or Document IR JSON when `--ir` is set) from standard input. Input size is bounded to 64 MiB.
 
 ## Flags
 
 | Flag | Description |
 | --- | --- |
-| `--json` | Emit the full `AuditReport` as pretty-printed JSON. Also works with `--rules` to output rule metadata as JSON. |
+| `--format <FORMAT>` | Output format (`toon`, `json`, `yaml`, `md`, `jsonl`). Defaults to `toon` when piped. |
+| `--json` | Shorthand for `--format json`. Works with `--rules` and `--bench`. |
+| `--markdown` | Shorthand for `--format md`. |
+| `--full-output` | Wrap output in `{ ok, data\|error, meta }` envelope. |
+| `--filter-output <PATHS>` | Project output fields using comma-separated dot-paths and array slices. |
+| `--token-count` | Print estimated token count instead of payload. |
+| `--token-limit <N>` | Maximum estimated tokens to emit. |
+| `--token-offset <N>` | Starting token offset for paginated output. |
+| `--llms` | Print compact Markdown command table and exit. |
+| `--llms-full` | Print full Markdown manifest with argument, option, and env tables and exit. |
+| `--schema` | Print JSON Schema for the active command and exit. |
+| `--llms-format <FORMAT>` | Output format for `--llms`, `--llms-full`, or `--schema`. |
 | `--sarif` | Emit SARIF 2.1.0 JSON for GitHub Code Scanning and PR annotations. |
 | `--ir` | Parse input as a serialized browser Document IR JSON snapshot instead of raw HTML5. |
-| `--tags <list>` | Comma-separated list of tags to run (e.g. `wcag2a,wcag2aa`, `wcag21aa`, `wcag22aa`, `ACT`, `best-practice`, `clearway`). |
+| `--tags <LIST>` | Comma-separated list of tags to run (e.g. `wcag2a,wcag2aa`, `wcag21aa`, `wcag22aa`, `ACT`, `best-practice`, `clearway`). |
 | `--profile <standard\|act>` | Conformance profile: `standard` (default) flags `placeholder`-only form inputs under `label`; `act` (also accepts `w3c-act`) accepts `placeholder` as a fallback accessible name on `label` per W3C AccName. |
 | `--all-rules` | Include rules disabled by default (`wcag2aaa`, experimental, obsolete, and opt-in extended rules). |
 | `--rules` | List all 113 built-in rules with WCAG references, impact levels, default states, and tags, then exit. |
-| `--bench <n>` | Run `<n>` audit iterations (after 1 warmup run) and print `us/audit` and `audits/sec`. |
+| `--bench <N>` | Run `<N>` audit iterations (after 1 warmup run) and print `us/audit` and `audits/sec`. |
 | `-h`, `--help` | Print usage information and exit. |
+| `-V`, `--version` | Print version and exit. |
 
 ## Examples
 

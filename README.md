@@ -4,30 +4,43 @@
 [![docs.rs](https://img.shields.io/docsrs/clearway)](https://docs.rs/clearway)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-Fast, browser-agnostic WCAG 2.1/2.2 accessibility checker for HTML, live browsers, CI, and WebAssembly.
+Fast, browser-agnostic WCAG 2.1 and 2.2 accessibility engine for HTML5, live browsers, CI, and WebAssembly.
 
-## Why Clearway
+## Features
 
-- **113 built-in rules** covering WCAG 2.0/2.1/2.2, WAI-ARIA 1.2/1.3, and HTML-AAM
-- **Runs anywhere**: static HTML CLI, live Chrome/Playwright/CDP snapshots, Rust library, or WebAssembly
-- **Honest `violations` vs. `incomplete` split**: deterministic failures fail CI; ambiguous cases like text over photos or text shadows go to review
-- **CI-ready output**: machine-readable `--json` and `--sarif` (GitHub Code Scanning) out of the box
+- 113 built-in rules covering WCAG 2.0/2.1/2.2, WAI-ARIA 1.2/1.3, and HTML-AAM.
+- Static HTML CLI, live Chrome/Playwright/CDP snapshots, pure-Rust library, and WebAssembly support.
+- Deterministic split between `violations` (fails CI with exit code 1) and `incomplete` (flags ambiguous cases for manual review).
+- Machine-readable output through `squelch` (`--format <toon|json|yaml|md|jsonl>`, `--json`, `--markdown`, `--llms`, `--schema`) plus `--sarif` for GitHub Code Scanning.
 
-## Quickstart
+## Install
 
-Install from `crates.io` (or from a local checkout with `cargo install --path .`):
+Install with Homebrew (macOS and Linux):
+
+```sh
+brew install TheGreatAxios/tap/clearway
+```
+
+Or install from crates.io:
 
 ```sh
 cargo install clearway
+```
 
+## Quickstart
+
+```sh
 clearway index.html
 curl -s https://example.com | clearway -
 clearway index.html --json
+clearway index.html --format yaml
 clearway index.html --sarif > clearway.sarif
 clearway index.html --tags wcag2a,wcag2aa
+clearway --llms
+clearway --schema
 ```
 
-Sample output:
+When stdout is piped to another process, `clearway` defaults to compact `toon` output. On a terminal, it prints a human-readable report:
 
 ```text
 clearway: 1 violation(s), 0 warning(s), 0 incomplete across 95 rules (7 elements checked)
@@ -37,7 +50,29 @@ clearway: 1 violation(s), 0 warning(s), 0 incomplete across 95 rules (7 elements
           snippet:  <img src="hero.png">
 ```
 
-Rust library:
+### Common CLI Flags
+
+- `--format <toon|json|yaml|md|jsonl>`: Select structured output format (defaults to `toon` when piped).
+- `--json`: Shorthand for `--format json`.
+- `--markdown`: Shorthand for `--format md`.
+- `--sarif`: Emit SARIF 2.1.0 JSON for GitHub Code Scanning.
+- `--ir`: Parse input as serialized Document IR JSON instead of HTML.
+- `--tags <LIST>`: Run rules matching comma-separated tags (for example `wcag2a,wcag2aa`).
+- `--profile <standard|act>`: Select `standard` (default) or `act` conformance profile.
+- `--all-rules`: Include rules disabled by default.
+- `--rules`: List all built-in accessibility rules and exit.
+- `--bench <N>`: Run `N` audit iterations and report timing (`us/audit`).
+- `--llms`, `--llms-full`, `--schema`: Print command documentation or JSON Schema and exit.
+- `--full-output`, `--filter-output <PATHS>`, `--token-count`, `--token-limit <N>`, `--token-offset <N>`: Envelope, field projection, and token pagination controls.
+
+### Rust Library
+
+Disable default features to use the pure-Rust engine without CLI dependencies:
+
+```toml
+[dependencies]
+clearway = { version = "0.1", default-features = false }
+```
 
 ```rust
 use clearway::{AuditOptions, audit_html};
@@ -49,7 +84,7 @@ assert_eq!(report.summary.violations, 0);
 
 ## Benchmark
 
-Measured locally in static HTML5 mode (1 warmup + 3 timed runs, median reported) across the 5 self-contained fixtures in `benchmarks/fixtures/`:
+Measured locally in static HTML5 mode (1 warmup run and 3 timed runs, median reported) across the 5 fixtures in `benchmarks/fixtures/`:
 
 ```sh
 cargo build --release && node benchmarks/run.mjs --runner benchmarks/runners/clearway.mjs
@@ -64,11 +99,11 @@ cargo build --release && node benchmarks/run.mjs --runner benchmarks/runners/cle
 | `contrast-and-layout.html` | 50 | 4–12 (browser) | 0 | 2.1 ms |
 | **Median** | - | - | - | **3.5 ms** |
 
-`contrast-and-layout.html` requires a live browser (`puppeteer-core` + Chrome/Chromium) to evaluate computed layout and contrast bounds. Any other accessibility engine can be plugged into the same harness using the runner contract in [`benchmarks/README.md`](benchmarks/README.md).
+`contrast-and-layout.html` requires a live browser (`puppeteer-core` and Chrome or Chromium) to evaluate computed layout and contrast bounds. See [`benchmarks/README.md`](benchmarks/README.md) for the runner contract.
 
-## Testing & Verification
+## Testing
 
-Run the unit, integration, and ACT-inspired conformance test suites in `tests/`:
+Run the unit, integration, and conformance test suites:
 
 ```sh
 cargo test
@@ -79,8 +114,8 @@ Generate local API documentation with `cargo doc --no-deps --open`.
 ## Documentation
 
 - [API Documentation (docs.rs)](https://docs.rs/clearway) — Rust crate reference
-- [CLI Reference & CI Integration](docs/cli.md) — flags, exit codes, JSON/SARIF output, and GitHub Code Scanning
-- [Live Browsers & WebAssembly](docs/browser-and-wasm.md) — Playwright/Puppeteer/CDP snapshots and `clearway-wasm`
+- [CLI Reference & CI Integration](docs/cli.md) — flags, exit codes, structured formats, SARIF, and GitHub Code Scanning
+- [Live Browsers & WebAssembly](docs/browser-and-wasm.md) — Playwright, Puppeteer, CDP snapshots, and `clearway-wasm`
 - [Rust Examples](examples/) — `basic.rs`, `browser_ir.rs`, and `batch_scan.rs`
 - [Benchmarks](benchmarks/README.md) — fixtures, runner protocol, and reproduction steps
 

@@ -1,159 +1,178 @@
-//! Thin CLI wrapper around the pure-Rust `clearway` library.
+#![forbid(unsafe_code)]
+
+//! Thin CLI wrapper around the pure-Rust `clearway` accessibility engine.
 //!
-//! Usage:
-//!   `clearway <html-or-ir-json|-> [--ir] [--json] [--sarif] [--markdown] [--rules] [--tags <list>] [--all-rules] [--profile <standard|act>] [--bench <n>]`
+//! Uses `clap` and `squelch` for TTY-aware formatting (`toon`, `json`, `yaml`,
+//! `md`, `jsonl`), field filtering, token pagination, and `--llms`/`--schema`
+//! discovery, while preserving SARIF 2.1.0 output via `--sarif`.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::File;
 use std::hint::black_box;
 use std::io::{self, Read};
+use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use clap::{Parser, ValueEnum};
 use clearway::{
-    AuditOptions, AuditReport, BUILTIN_RULES, ConformanceProfile, Document, RuleLevel,
+    AuditOptions, AuditReport, BUILTIN_RULES, ConformanceProfile, Document, RuleLevel, RuleMeta,
     audit_document, audit_html, to_sarif_json,
 };
+use serde::Serialize;
+use squelch::{Squelch, SquelchArgs, SquelchError, maybe_handle_discovery_from_args};
 
-#[allow(clippy::struct_excessive_bools)]
-struct CliArgs {
-    input: Option<String>,
-    is_ir: bool,
-    json: bool,
-    sarif: bool,
-    markdown: bool,
-    list_rules: bool,
-    tags: Option<Vec<String>>,
-    all_rules: bool,
-    profile: ConformanceProfile,
-    bench: Option<usize>,
+/// Maximum input size accepted from a file or stdin (64 MiB).
+const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Conformance profile selector for CLI parsing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+enum ProfileArg {
+    /// Default profile (flags placeholder-only inputs).
+    #[default]
+    Standard,
+    /// W3C ACT profile (allows placeholder fallback on label).
+    #[value(alias = "w3cact", alias = "w3c-act")]
+    Act,
 }
 
-fn parse_args() -> Result<CliArgs, String> {
-    let mut args = env::args().skip(1);
-    let mut parsed = CliArgs {
-        input: None,
-        is_ir: false,
-        json: false,
-        sarif: false,
-        markdown: false,
-        list_rules: false,
-        tags: None,
-        all_rules: false,
-        profile: ConformanceProfile::Standard,
-        bench: None,
-    };
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--ir" => parsed.is_ir = true,
-            "--json" => parsed.json = true,
-            "--sarif" => parsed.sarif = true,
-            "--markdown" => parsed.markdown = true,
-            "--rules" => parsed.list_rules = true,
-            "--all-rules" => parsed.all_rules = true,
-            "--tags" => {
-                let Some(val) = args.next() else {
-                    return Err("--tags requires a comma-separated list of tags".to_owned());
-                };
-                let tags: Vec<String> = val
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                if tags.is_empty() {
-                    return Err("--tags requires at least one non-empty tag".to_owned());
-                }
-                parsed.tags = Some(tags);
-            }
-            "--profile" => {
-                let Some(val) = args.next() else {
-                    return Err("--profile requires 'standard' or 'act'".to_owned());
-                };
-                parsed.profile = match val.trim().to_ascii_lowercase().as_str() {
-                    "standard" => ConformanceProfile::Standard,
-                    "act" | "w3cact" | "w3c-act" => ConformanceProfile::W3cAct,
-                    _ => {
-                        return Err(format!(
-                            "invalid --profile value '{val}' (expected 'standard' or 'act')"
-                        ));
-                    }
-                };
-            }
-            "--bench" => {
-                let Some(val) = args.next() else {
-                    return Err("--bench requires a positive integer iteration count".to_owned());
-                };
-                let n = val
-                    .parse::<usize>()
-                    .map_err(|_| format!("invalid --bench value '{val}'"))?;
-                if n == 0 {
-                    return Err("--bench iteration count must be at least 1".to_owned());
-                }
-                parsed.bench = Some(n);
-            }
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                std::process::exit(0);
-            }
-            "-V" | "--version" => {
-                println!("clearway {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
-            other if other.starts_with('-') && other != "-" => {
-                return Err(format!("unknown flag '{other}'"));
-            }
-            path => {
-                if parsed.input.is_some() {
-                    return Err(format!("unexpected extra argument '{path}'"));
-                }
-                parsed.input = Some(path.to_owned());
-            }
+impl From<ProfileArg> for ConformanceProfile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Standard => Self::Standard,
+            ProfileArg::Act => Self::W3cAct,
         }
     }
-
-    Ok(parsed)
 }
 
-const USAGE: &str = "\
-Usage: clearway <html-or-ir-json|-> [--ir] [--json] [--sarif] [--markdown] [--rules] [--tags <list>] [--all-rules] [--profile <standard|act>] [--bench <n>] [-h|--help] [-V|--version]
+/// Fast, browser-agnostic, pure-Rust accessibility auditor for HTML5 and DOM IR snapshots.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Parser)]
+#[command(
+    name = "clearway",
+    version,
+    about = "Fast, browser-agnostic, pure-Rust accessibility auditor for HTML5 and DOM IR snapshots."
+)]
+struct Cli {
+    #[command(flatten)]
+    squelch: SquelchArgs,
 
-Options:
-  --ir                  Parse input as serialized Document IR JSON instead of HTML
-  --json                Emit machine-readable JSON output
-  --sarif               Emit SARIF 2.1.0 JSON for GitHub Code Scanning / PR annotations
-  --markdown            Emit GitHub-flavored Markdown report
-  --rules               List all built-in accessibility rules and exit
-  --tags <comma-list>   Run only rules matching at least one tag (e.g. wcag2a,wcag2aa)
-  --all-rules           Include rules that are disabled by default
-  --profile <standard|act>  Profile: 'standard' (default, flags placeholder-only inputs) or 'act' (allows placeholder fallback on label)
-  --bench <n>           Run <n> audit iterations and report timing (us/audit)
-  -h, --help            Print usage information and exit
-  -V, --version         Print version information and exit";
+    /// Path to an HTML file, Document IR JSON file, or '-' to read stdin.
+    #[arg(value_name = "INPUT")]
+    input: Option<String>,
 
-fn read_input(path: &str) -> Result<String, String> {
+    /// Parse input as serialized Document IR JSON instead of HTML.
+    #[arg(long)]
+    ir: bool,
+
+    /// Emit SARIF 2.1.0 JSON for GitHub Code Scanning / PR annotations.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "format",
+            "json",
+            "markdown",
+            "full_output",
+            "filter_output",
+            "token_count",
+            "token_limit",
+            "token_offset",
+        ]
+    )]
+    sarif: bool,
+
+    /// List all built-in accessibility rules and exit.
+    #[arg(long)]
+    rules: bool,
+
+    /// Run only rules matching at least one comma-separated tag (e.g. wcag2a,wcag2aa).
+    #[arg(long, value_name = "LIST", value_delimiter = ',')]
+    tags: Option<Vec<String>>,
+
+    /// Include rules that are disabled by default.
+    #[arg(long)]
+    all_rules: bool,
+
+    /// Conformance profile: 'standard' or 'act'.
+    #[arg(long, value_enum, default_value_t = ProfileArg::Standard, ignore_case = true)]
+    profile: ProfileArg,
+
+    /// Run N audit iterations and report timing (us/audit).
+    #[arg(long, value_name = "N")]
+    bench: Option<NonZeroUsize>,
+}
+
+/// Structured timing summary emitted by `--bench`.
+#[derive(Debug, Serialize)]
+struct BenchReport {
+    mode: &'static str,
+    iterations: usize,
+    total_ms: f64,
+    us_per_audit: f64,
+    audits_per_sec: f64,
+}
+
+fn normalize_tags(raw: Option<Vec<String>>) -> Result<Option<Vec<String>>, SquelchError> {
+    let Some(values) = raw else {
+        return Ok(None);
+    };
+    let tags: Vec<String> = values
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tags.is_empty() {
+        return Err(SquelchError::invalid_input(
+            "--tags requires at least one non-empty tag",
+        ));
+    }
+    Ok(Some(tags))
+}
+
+fn read_bounded<R: Read>(reader: R, label: &str, max_bytes: u64) -> Result<String, SquelchError> {
+    let mut bytes = Vec::new();
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| SquelchError::io(format!("failed to read {label}: {e}")).with_exit_code(2))?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(SquelchError::invalid_input(format!(
+            "{label} exceeds maximum input size of {max_bytes} bytes"
+        ))
+        .with_exit_code(2));
+    }
+    String::from_utf8(bytes).map_err(|e| {
+        SquelchError::invalid_input(format!("{label} is not valid UTF-8: {e}")).with_exit_code(2)
+    })
+}
+
+fn read_input(path: &str) -> Result<String, SquelchError> {
     if path == "-" {
-        let mut buf = String::new();
-        io::stdin()
-            .read_to_string(&mut buf)
-            .map_err(|e| format!("failed to read stdin: {e}"))?;
-        Ok(buf)
+        read_bounded(io::stdin().lock(), "stdin", MAX_INPUT_BYTES)
     } else {
-        fs::read_to_string(path).map_err(|e| format!("failed to read '{path}': {e}"))
+        let file = File::open(path).map_err(|e| {
+            SquelchError::io(format!("failed to read '{path}': {e}")).with_exit_code(2)
+        })?;
+        read_bounded(file, &format!("'{path}'"), MAX_INPUT_BYTES)
     }
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn run_bench(raw: &str, is_ir: bool, iterations: usize, options: &AuditOptions) -> ExitCode {
-    if is_ir {
+fn run_bench(
+    raw: &str,
+    is_ir: bool,
+    iterations: usize,
+    options: &AuditOptions,
+    io: &Squelch,
+) -> ExitCode {
+    let (mode, elapsed) = if is_ir {
         let doc: Document = match serde_json::from_str(raw) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("error: invalid IR JSON: {e}");
-                return ExitCode::from(2);
+                return io.emit_error(&SquelchError::invalid_input(format!(
+                    "invalid IR JSON: {e}"
+                )));
             }
         };
         let _ = black_box(audit_document(black_box(&doc), options));
@@ -162,17 +181,7 @@ fn run_bench(raw: &str, is_ir: bool, iterations: usize, options: &AuditOptions) 
             let report = audit_document(black_box(&doc), options);
             black_box(report.summary.violations);
         }
-        let elapsed = start.elapsed();
-        let us_per_audit = elapsed.as_secs_f64() * 1_000_000.0 / (iterations as f64);
-        let audits_per_sec = if us_per_audit > 0.0 {
-            1_000_000.0 / us_per_audit
-        } else {
-            0.0
-        };
-        println!(
-            "bench (IR): {iterations} audits in {:.2} ms ({us_per_audit:.2} us/audit, {audits_per_sec:.0} audits/sec)",
-            elapsed.as_secs_f64() * 1000.0,
-        );
+        ("IR", start.elapsed())
     } else {
         let _ = black_box(audit_html(black_box(raw), options));
         let start = Instant::now();
@@ -180,82 +189,60 @@ fn run_bench(raw: &str, is_ir: bool, iterations: usize, options: &AuditOptions) 
             let report = audit_html(black_box(raw), options);
             black_box(report.summary.violations);
         }
-        let elapsed = start.elapsed();
-        let us_per_audit = elapsed.as_secs_f64() * 1_000_000.0 / (iterations as f64);
-        let audits_per_sec = if us_per_audit > 0.0 {
-            1_000_000.0 / us_per_audit
-        } else {
-            0.0
-        };
-        println!(
-            "bench (HTML5 parse + audit): {iterations} audits in {:.2} ms ({us_per_audit:.2} us/audit, {audits_per_sec:.0} audits/sec)",
-            elapsed.as_secs_f64() * 1000.0,
+        ("HTML5 parse + audit", start.elapsed())
+    };
+
+    let total_ms = elapsed.as_secs_f64() * 1000.0;
+    let us_per_audit = elapsed.as_secs_f64() * 1_000_000.0 / (iterations as f64);
+    let audits_per_sec = if us_per_audit > 0.0 {
+        1_000_000.0 / us_per_audit
+    } else {
+        0.0
+    };
+
+    let result = BenchReport {
+        mode,
+        iterations,
+        total_ms,
+        us_per_audit,
+        audits_per_sec,
+    };
+
+    match io.emit(&result, format_bench_text) {
+        Ok(code) => code,
+        Err(err) => io.emit_error(&err),
+    }
+}
+
+fn format_bench_text(result: &BenchReport) -> String {
+    format!(
+        "bench ({}): {} audits in {:.2} ms ({:.2} us/audit, {:.0} audits/sec)",
+        result.mode, result.iterations, result.total_ms, result.us_per_audit, result.audits_per_sec,
+    )
+}
+
+fn format_rules_text(rules: &[RuleMeta]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Built-in rules ({}):", rules.len());
+    for rule in rules {
+        let default_state = if rule.enabled_by_default { "on" } else { "off" };
+        let _ = writeln!(
+            out,
+            "  {:<24} {:<22} [{:?}] [default:{default_state}] {} [tags: {}]",
+            rule.id,
+            rule.wcag,
+            rule.impact,
+            rule.help,
+            rule.tags.join(", ")
         );
     }
-    ExitCode::SUCCESS
-}
-
-fn escape_md_cell(value: &str) -> String {
-    value.replace(['\r', '\n'], " ").replace('|', "\\|")
-}
-
-fn format_markdown_report(report: &AuditReport) -> String {
-    let mut out = String::new();
-    let _ = writeln!(out, "# Clearway Accessibility Report\n");
-    let _ = writeln!(
-        out,
-        "**Summary:** {} violation(s), {} warning(s), {} incomplete across {} rules ({} elements checked)\n",
-        report.summary.violations,
-        report.summary.warnings,
-        report.summary.incomplete,
-        report.summary.rules_run,
-        report.summary.nodes_checked
-    );
-
-    if report.violations.is_empty() {
-        let _ = writeln!(out, "No violations or warnings found.");
-    } else {
-        let _ = writeln!(out, "| Rule | Level | Impact | Selector | Message |");
-        let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
-        for v in &report.violations {
-            let level = match v.level {
-                RuleLevel::Error => "ERROR",
-                RuleLevel::Warn => "WARN",
-                RuleLevel::Off => "OFF",
-            };
-            let _ = writeln!(
-                out,
-                "| `{}` | {} | {:?} | `{}` | {} |",
-                escape_md_cell(&v.rule_id),
-                level,
-                v.impact,
-                escape_md_cell(&v.selector),
-                escape_md_cell(&v.help),
-            );
-        }
-    }
-
-    if !report.incomplete.is_empty() {
-        let _ = writeln!(out, "\n## Needs Review\n");
-        let _ = writeln!(out, "| Rule | Impact | Selector | Message |");
-        let _ = writeln!(out, "| --- | --- | --- | --- |");
-        for v in &report.incomplete {
-            let _ = writeln!(
-                out,
-                "| `{}` | {:?} | `{}` | {} |",
-                escape_md_cell(&v.rule_id),
-                v.impact,
-                escape_md_cell(&v.selector),
-                escape_md_cell(&v.help),
-            );
-        }
-    }
-
     out
 }
 
-fn print_text_report(report: &AuditReport) {
-    println!(
+fn format_text_report(report: &AuditReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "clearway: {} violation(s), {} warning(s), {} incomplete across {} rules ({} elements checked)",
         report.summary.violations,
         report.summary.warnings,
@@ -269,86 +256,79 @@ fn print_text_report(report: &AuditReport) {
             RuleLevel::Warn => "WARN ",
             RuleLevel::Off => "OFF  ",
         };
-        println!("  [{tag}] ({:?}) {} — {}", v.impact, v.rule_id, v.help);
-        println!("          selector: {}", v.selector);
-        println!("          detail:   {}", v.description);
-        println!("          snippet:  {}", v.html_snippet);
+        let _ = writeln!(out, "  [{tag}] ({:?}) {} — {}", v.impact, v.rule_id, v.help);
+        let _ = writeln!(out, "          selector: {}", v.selector);
+        let _ = writeln!(out, "          detail:   {}", v.description);
+        let _ = writeln!(out, "          snippet:  {}", v.html_snippet);
     }
     for v in &report.incomplete {
-        println!("  [REVIEW] ({:?}) {} — {}", v.impact, v.rule_id, v.help);
-        println!("           selector: {}", v.selector);
-        println!("           detail:   {}", v.description);
-        println!("           snippet:  {}", v.html_snippet);
+        let _ = writeln!(
+            out,
+            "  [REVIEW] ({:?}) {} — {}",
+            v.impact, v.rule_id, v.help
+        );
+        let _ = writeln!(out, "           selector: {}", v.selector);
+        let _ = writeln!(out, "           detail:   {}", v.description);
+        let _ = writeln!(out, "           snippet:  {}", v.html_snippet);
     }
+    out
 }
 
 fn main() -> ExitCode {
-    let args = match parse_args() {
-        Ok(a) => a,
-        Err(msg) => {
-            eprintln!("error: {msg}");
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
+    match maybe_handle_discovery_from_args::<Cli>() {
+        Ok(true) => return ExitCode::SUCCESS,
+        Ok(false) => {}
+        Err(err) => {
+            let io = Squelch::new(&SquelchArgs::default(), "clearway");
+            return io.emit_error(&err);
         }
-    };
-
-    if args.list_rules {
-        if args.json {
-            match serde_json::to_string_pretty(BUILTIN_RULES) {
-                Ok(out) => println!("{out}"),
-                Err(e) => {
-                    eprintln!("error: failed to serialize rules: {e}");
-                    return ExitCode::from(2);
-                }
-            }
-        } else {
-            println!("Built-in rules ({}):", BUILTIN_RULES.len());
-            for rule in BUILTIN_RULES {
-                let default_state = if rule.enabled_by_default { "on" } else { "off" };
-                println!(
-                    "  {:<24} {:<22} [{:?}] [default:{default_state}] {} [tags: {}]",
-                    rule.id,
-                    rule.wcag,
-                    rule.impact,
-                    rule.help,
-                    rule.tags.join(", ")
-                );
-            }
-        }
-        return ExitCode::SUCCESS;
     }
 
-    let Some(input_path) = args.input else {
-        eprintln!("error: missing input path (use '-' for stdin or --rules)");
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+    let cli = Cli::parse();
+    let io = Squelch::new(&cli.squelch, "clearway");
+
+    if cli.rules {
+        return match io.emit(&BUILTIN_RULES, |rules| format_rules_text(rules)) {
+            Ok(code) => code,
+            Err(err) => io.emit_error(&err),
+        };
+    }
+
+    let tags = match normalize_tags(cli.tags) {
+        Ok(t) => t,
+        Err(err) => return io.emit_error(&err),
+    };
+
+    let Some(input_path) = cli.input else {
+        let err = SquelchError::invalid_input("missing input path (use '-' for stdin or --rules)")
+            .with_hint("Pass an HTML/IR file path, '-' for stdin, or '--rules' to list rules.")
+            .with_cta("clearway --rules", "List all built-in accessibility rules");
+        return io.emit_error(&err);
     };
 
     let raw = match read_input(&input_path) {
         Ok(s) => s,
-        Err(msg) => {
-            eprintln!("error: {msg}");
-            return ExitCode::from(2);
-        }
+        Err(err) => return io.emit_error(&err),
     };
 
     let options = AuditOptions {
         rules: BTreeMap::new(),
-        tags: args.tags,
-        include_disabled: args.all_rules,
-        profile: args.profile,
+        tags,
+        include_disabled: cli.all_rules,
+        profile: cli.profile.into(),
     };
 
-    if let Some(iterations) = args.bench {
-        return run_bench(&raw, args.is_ir, iterations, &options);
+    if let Some(iterations) = cli.bench {
+        return run_bench(&raw, cli.ir, iterations.get(), &options, &io);
     }
 
-    let report = if args.is_ir {
+    let report = if cli.ir {
         let doc: Document = match serde_json::from_str(&raw) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("error: invalid IR JSON: {e}");
-                return ExitCode::from(2);
+                return io.emit_error(&SquelchError::invalid_input(format!(
+                    "invalid IR JSON: {e}"
+                )));
             }
         };
         audit_document(&doc, &options)
@@ -356,7 +336,7 @@ fn main() -> ExitCode {
         audit_html(&raw, &options)
     };
 
-    if args.sarif {
+    if cli.sarif {
         let target_uri = if input_path == "-" {
             "stdin"
         } else {
@@ -365,22 +345,14 @@ fn main() -> ExitCode {
         match to_sarif_json(&report, target_uri) {
             Ok(out) => println!("{out}"),
             Err(e) => {
-                eprintln!("error: failed to serialize SARIF report: {e}");
-                return ExitCode::from(2);
+                return io.emit_error(
+                    &SquelchError::serialize(format!("failed to serialize SARIF report: {e}"))
+                        .with_exit_code(2),
+                );
             }
         }
-    } else if args.json {
-        match serde_json::to_string_pretty(&report) {
-            Ok(out) => println!("{out}"),
-            Err(e) => {
-                eprintln!("error: failed to serialize report: {e}");
-                return ExitCode::from(2);
-            }
-        }
-    } else if args.markdown {
-        print!("{}", format_markdown_report(&report));
-    } else {
-        print_text_report(&report);
+    } else if let Err(err) = io.emit(&report, format_text_report) {
+        return io.emit_error(&err);
     }
 
     if report.summary.violations > 0 {
@@ -392,19 +364,115 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::format_markdown_report;
+    use std::io::Cursor;
+
+    use clap::Parser;
     use clearway::{AuditOptions, audit_html};
+    use squelch::{Format, Squelch, SquelchArgs};
+
+    use super::{Cli, ProfileArg, format_text_report, normalize_tags, read_bounded};
 
     #[test]
-    fn formats_markdown_report_with_summary_and_violation_table() {
+    fn read_bounded_enforces_size_limit() {
+        let ok = read_bounded(Cursor::new("hello"), "test", 5);
+        assert_eq!(ok.ok().as_deref(), Some("hello"));
+
+        let too_big = read_bounded(Cursor::new("hello!"), "test", 5);
+        assert!(too_big.is_err());
+    }
+
+    #[test]
+    fn parses_existing_flags_and_stdin_positional() {
+        let parsed = Cli::try_parse_from([
+            "clearway",
+            "-",
+            "--ir",
+            "--tags",
+            "wcag2a,wcag2aa",
+            "--all-rules",
+            "--profile",
+            "w3c-act",
+            "--bench",
+            "5",
+            "--format",
+            "toon",
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(cli) = parsed {
+            assert_eq!(cli.input.as_deref(), Some("-"));
+            assert!(cli.ir);
+            assert!(cli.all_rules);
+            assert_eq!(cli.profile, ProfileArg::Act);
+            assert_eq!(cli.bench.map(std::num::NonZeroUsize::get), Some(5));
+            assert_eq!(cli.squelch.resolved_format(), Format::Toon);
+            let tags = normalize_tags(cli.tags);
+            assert_eq!(
+                tags.ok().flatten(),
+                Some(vec!["wcag2a".to_owned(), "wcag2aa".to_owned()])
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_zero_bench_and_conflicting_output_flags() {
+        assert!(Cli::try_parse_from(["clearway", "-", "--bench", "0"]).is_err());
+        assert!(Cli::try_parse_from(["clearway", "-", "--sarif", "--json"]).is_err());
+        assert!(Cli::try_parse_from(["clearway", "-", "--sarif", "--markdown"]).is_err());
+        assert!(Cli::try_parse_from(["clearway", "-", "--sarif", "--format", "toon"]).is_err());
+        assert!(Cli::try_parse_from(["clearway", "-", "--sarif", "--full-output"]).is_err());
+        assert!(
+            Cli::try_parse_from(["clearway", "-", "--sarif", "--filter-output", "summary"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["clearway", "-", "--sarif", "--token-count"]).is_err());
+        assert!(Cli::try_parse_from(["clearway", "-", "--sarif", "--token-limit", "100"]).is_err());
+        assert!(Cli::try_parse_from(["clearway", "-", "--sarif", "--token-offset", "10"]).is_err());
+        assert!(normalize_tags(Some(vec!["  ".to_owned()])).is_err());
+    }
+
+    #[test]
+    fn renders_audit_report_in_toon_json_markdown_and_human() {
         let html = r#"<!doctype html><html><head><title>Test</title></head><body><main><img src="a.png"></main></body></html>"#;
         let report = audit_html(html, &AuditOptions::default());
-        let md = format_markdown_report(&report);
 
-        assert!(md.starts_with("# Clearway Accessibility Report\n"));
-        assert!(md.contains("**Summary:**"));
-        assert!(md.contains("| Rule | Level | Impact | Selector | Message |"));
-        assert!(md.contains("`image-alt`"));
-        assert!(md.contains("`html-has-lang`"));
+        let toon = Squelch::with_tty(&SquelchArgs::default(), "clearway", false)
+            .render_to_string(&report, format_text_report);
+        assert!(toon.is_ok());
+        if let Ok(text) = toon {
+            assert!(text.contains("image-alt"));
+            assert!(text.contains("html-has-lang"));
+        }
+
+        let json_args = SquelchArgs {
+            json: true,
+            ..SquelchArgs::default()
+        };
+        let json = Squelch::with_tty(&json_args, "clearway", true)
+            .render_to_string(&report, format_text_report);
+        assert!(json.is_ok());
+        if let Ok(text) = json {
+            let parsed: Result<serde_json::Value, _> = serde_json::from_str(&text);
+            assert!(parsed.is_ok());
+        }
+
+        let md_args = SquelchArgs {
+            markdown: true,
+            ..SquelchArgs::default()
+        };
+        let md = Squelch::with_tty(&md_args, "clearway", true)
+            .render_to_string(&report, format_text_report);
+        assert!(md.is_ok());
+        if let Ok(text) = md {
+            assert!(text.contains("image-alt"));
+            assert!(text.contains("html-has-lang"));
+        }
+
+        let human = Squelch::with_tty(&SquelchArgs::default(), "clearway", true)
+            .render_to_string(&report, format_text_report);
+        assert!(human.is_ok());
+        if let Ok(text) = human {
+            assert!(text.starts_with("clearway:"));
+            assert!(text.contains("image-alt"));
+        }
     }
 }
