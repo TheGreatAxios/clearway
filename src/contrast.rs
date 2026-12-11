@@ -32,12 +32,24 @@ pub fn relative_luminance(color: Rgba) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+fn clamp_alpha(a: f32) -> f32 {
+    if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) }
+}
+
+fn clamp_opacity(opacity: f32) -> f32 {
+    if opacity.is_nan() {
+        1.0
+    } else {
+        opacity.clamp(0.0, 1.0)
+    }
+}
+
 /// Composites `fg` over `bg` using Porter-Duff `source-over` alpha blending.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
-    let fa = f64::from(fg.a.clamp(0.0, 1.0));
-    let ba = f64::from(bg.a.clamp(0.0, 1.0));
-    let out_a = fa + ba * (1.0 - fa);
+    let fa = f64::from(clamp_alpha(fg.a));
+    let ba = f64::from(clamp_alpha(bg.a));
+    let out_a = (fa + ba * (1.0 - fa)).clamp(0.0, 1.0);
     if out_a <= f64::EPSILON {
         return Rgba::new(0, 0, 0, 0.0);
     }
@@ -59,7 +71,7 @@ pub fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
 ///
 /// If `fg` has alpha `< 1.0`, it is composited over `bg` first.
 pub fn contrast_ratio(fg: Rgba, bg: Rgba) -> f64 {
-    let resolved_fg = if fg.a < 1.0 {
+    let resolved_fg = if clamp_alpha(fg.a) < 1.0 {
         composite_over(fg, bg)
     } else {
         fg
@@ -91,7 +103,7 @@ pub fn apca_lc(fg: Rgba, bg: Rgba) -> f64 {
     const LO_CLIP: f64 = 0.1;
     const DELTA_Y_MIN: f64 = 0.0005;
 
-    let resolved_fg = if fg.a < 1.0 {
+    let resolved_fg = if clamp_alpha(fg.a) < 1.0 {
         composite_over(fg, bg)
     } else {
         fg
@@ -171,10 +183,10 @@ pub fn effective_background(doc: &Document, id: NodeId) -> Rgba {
     if let Some(computed) = doc.node(id).and_then(|n| n.computed.as_ref())
         && let Some(vbg) = computed.visual_background
     {
-        let opacity = computed.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+        let opacity = computed.opacity.map_or(1.0, clamp_opacity);
         let has_own_opaque_bg = computed
             .background_color
-            .is_some_and(|bg| bg.a * opacity >= 0.99);
+            .is_some_and(|bg| clamp_alpha(bg.a) * opacity >= 0.99);
         if !has_own_opaque_bg && computed.background_gradient_stops.is_empty() {
             return vbg;
         }
@@ -192,9 +204,9 @@ pub fn effective_background(doc: &Document, id: NodeId) -> Rgba {
         let Some(computed) = &node.computed else {
             continue;
         };
-        let opacity = computed.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+        let opacity = computed.opacity.map_or(1.0, clamp_opacity);
         if let Some(mut layer) = computed.background_color {
-            layer.a = (layer.a * opacity).clamp(0.0, 1.0);
+            layer.a = clamp_alpha(clamp_alpha(layer.a) * opacity);
             if layer.a > 0.0 {
                 bg = composite_over(layer, bg);
             }
@@ -213,29 +225,49 @@ pub fn effective_foreground(doc: &Document, id: NodeId, bg: Rgba) -> Option<Rgba
         .computed
         .as_ref()
         .and_then(|c| c.opacity)
-        .unwrap_or(1.0)
-        .clamp(0.0, 1.0);
+        .map_or(1.0, clamp_opacity);
     for anc_id in doc.ancestors(id) {
         if let Some(op) = doc
             .node(anc_id)
             .and_then(|n| n.computed.as_ref())
             .and_then(|c| c.opacity)
         {
-            cumulative_opacity *= op.clamp(0.0, 1.0);
+            cumulative_opacity *= clamp_opacity(op);
         }
     }
 
-    fg.a = (fg.a * cumulative_opacity).clamp(0.0, 1.0);
+    fg.a = clamp_alpha(clamp_alpha(fg.a) * cumulative_opacity);
     Some(composite_over(fg, bg))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        AA_LARGE_THRESHOLD, AA_NORMAL_THRESHOLD, aa_threshold, effective_background, is_large_text,
+        AA_LARGE_THRESHOLD, AA_NORMAL_THRESHOLD, aa_threshold, composite_over, contrast_ratio,
+        effective_background, is_large_text,
     };
     use crate::html::parse_html;
     use crate::ir::{ComputedStyle, Rgba};
+
+    #[test]
+    fn composite_over_sanitizes_nan_and_non_unit_alpha() {
+        let nan_fg = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: f32::NAN,
+        };
+        let zero_bg = Rgba::new(0, 0, 0, 0.0);
+        let out = composite_over(nan_fg, zero_bg);
+        assert!(out.a.is_finite() && (0.0..=1.0).contains(&out.a));
+        assert_eq!(out, Rgba::new(0, 0, 0, 0.0));
+
+        let white = Rgba::opaque(255, 255, 255);
+        let over_white = composite_over(nan_fg, white);
+        assert_eq!(over_white, white);
+        let ratio = contrast_ratio(nan_fg, white);
+        assert!((ratio - 1.0).abs() < f64::EPSILON);
+    }
 
     #[test]
     fn large_text_thresholds_match_wcag_21() {
