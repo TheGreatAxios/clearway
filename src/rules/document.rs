@@ -8,213 +8,138 @@ use std::collections::{BTreeMap, HashSet};
 use crate::accname::collect_raw_text;
 use crate::aria::{effective_role, is_sequentially_focusable, is_valid_bcp47_primary};
 use crate::ir::{Document, Node, NodeId, normalize_whitespace};
-use crate::rule::{Impact, Rule, RuleMeta, Violation};
+use crate::rule::{AuditOptions, Impact, RuleEntry, RuleMeta, Violation};
 
-pub struct DocumentTitle;
-pub struct HtmlHasLang;
-pub struct HtmlLangValid;
-pub struct HtmlXmlLangMismatch;
-pub struct ValidLang;
-pub struct MetaViewport;
-pub struct MetaViewportLarge;
-pub struct MetaRefresh;
-pub struct MetaRefreshNoExceptions;
-pub struct Bypass;
-pub struct SkipLink;
-pub struct AvoidInlineSpacing;
-
-impl DocumentTitle {
-    pub const META: RuleMeta = RuleMeta {
+pub const DOCUMENT_TITLE: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "document-title",
         impact: Impact::Serious,
         wcag: "2.4.2 (A)",
-        tags: &[
-            "cat.text-alternatives",
-            "wcag2a",
-            "wcag242",
-            "TTv5",
-            "TT12.a",
-            "EN-301-549",
-            "EN-9.2.4.2",
-            "ACT",
-            "RGAAv4",
-            "RGAA-8.5.1",
-        ],
+        tags: &["cat.text-alternatives", "wcag2a", "wcag242", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "Documents must have a non-empty <title> element",
         description: "Provide a descriptive <title> inside <head> so users and assistive technologies can identify the page.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/page-titled.html",
+    },
+    run: run_document_title,
+};
+
+fn run_document_title(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
+        return;
     };
-}
-
-impl Rule for DocumentTitle {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
-            return;
-        };
-        // Per HTML spec (`document.title`), only the first <title> element in
-        // document order (outside <svg>) is the document title.
-        let first_title = doc.elements().find(|n| {
-            if n.tag != "title" {
-                return false;
-            }
-            !doc.ancestors(n.id)
-                .into_iter()
-                .any(|aid| doc.node(aid).is_some_and(|a| a.tag == "svg"))
-        });
-        let has_valid_title = first_title
-            .is_some_and(|n| !normalize_whitespace(&collect_raw_text(doc, n.id)).is_empty());
-        if !has_valid_title {
-            out.push(Violation::from_node(&self.meta(), doc, html_el.id));
+    // Per HTML spec (`document.title`), only the first <title> element in
+    // document order (outside <svg>) is the document title.
+    let first_title = doc.elements().find(|n| {
+        if n.tag != "title" {
+            return false;
         }
+        !doc.ancestors(n.id)
+            .into_iter()
+            .any(|aid| doc.node(aid).is_some_and(|a| a.tag == "svg"))
+    });
+    let has_valid_title =
+        first_title.is_some_and(|n| !normalize_whitespace(&collect_raw_text(doc, n.id)).is_empty());
+    if !has_valid_title {
+        out.push(Violation::from_node(&DOCUMENT_TITLE.meta, doc, html_el.id));
     }
 }
 
-impl HtmlHasLang {
-    pub const META: RuleMeta = RuleMeta {
+pub const HTML_HAS_LANG: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "html-has-lang",
         impact: Impact::Serious,
         wcag: "3.1.1 (A)",
-        tags: &[
-            "cat.language",
-            "wcag2a",
-            "wcag311",
-            "TTv5",
-            "TT11.a",
-            "EN-301-549",
-            "EN-9.3.1.1",
-            "ACT",
-            "RGAAv4",
-            "RGAA-8.3.1",
-        ],
+        tags: &["cat.language", "wcag2a", "wcag311", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "<html> element must have a lang attribute",
         description: "Set a non-empty lang attribute on <html> so screen readers select the right pronunciation rules.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/language-of-page.html",
+    },
+    run: run_html_has_lang,
+};
+
+fn run_html_has_lang(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
+        return;
     };
-}
-
-impl Rule for HtmlHasLang {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
-            return;
-        };
-        // Per HTML spec, HTML documents require `lang` (`xml:lang` alone is ignored).
-        let lang = html_el.attr("lang").map_or("", str::trim);
-        if lang.is_empty() {
-            out.push(Violation::from_node(&self.meta(), doc, html_el.id));
-        }
+    // Per HTML spec, HTML documents require `lang` (`xml:lang` alone is ignored).
+    let lang = html_el.attr("lang").map_or("", str::trim);
+    if lang.is_empty() {
+        out.push(Violation::from_node(&HTML_HAS_LANG.meta, doc, html_el.id));
     }
 }
 
-impl HtmlLangValid {
-    pub const META: RuleMeta = RuleMeta {
+pub const HTML_LANG_VALID: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "html-lang-valid",
         impact: Impact::Serious,
         wcag: "3.1.1 (A)",
-        tags: &[
-            "cat.language",
-            "wcag2a",
-            "wcag311",
-            "TTv5",
-            "TT11.a",
-            "EN-301-549",
-            "EN-9.3.1.1",
-            "ACT",
-            "RGAAv4",
-            "RGAA-8.4.1",
-        ],
+        tags: &["cat.language", "wcag2a", "wcag311", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "<html> lang attribute must have a valid BCP 47 language tag",
         description: "Use a valid BCP 47 language tag (such as 'en', 'en-US', or 'es-419') on <html>.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/language-of-page.html",
+    },
+    run: run_html_lang_valid,
+};
+
+fn run_html_lang_valid(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
+        return;
     };
-}
-
-impl Rule for HtmlLangValid {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
-            return;
-        };
-        let Some(raw) = html_el
-            .attr("lang")
-            .or_else(|| html_el.attr("xml:lang"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        if !is_valid_bcp47_primary(raw) {
-            out.push(Violation::with_detail(
-                &self.meta(),
-                doc,
-                html_el.id,
-                format!("Invalid BCP 47 language tag '{raw}' on <html>."),
-            ));
-        }
+    let Some(raw) = html_el
+        .attr("lang")
+        .or_else(|| html_el.attr("xml:lang"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    if !is_valid_bcp47_primary(raw) {
+        out.push(Violation::with_detail(
+            &HTML_LANG_VALID.meta,
+            doc,
+            html_el.id,
+            format!("Invalid BCP 47 language tag '{raw}' on <html>."),
+        ));
     }
 }
 
-impl MetaViewport {
-    pub const META: RuleMeta = RuleMeta {
+pub const META_VIEWPORT: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "meta-viewport",
         impact: Impact::Critical,
         wcag: "1.4.4 (AA)",
-        tags: &[
-            "cat.sensory-and-visual-cues",
-            "wcag2aa",
-            "wcag144",
-            "EN-301-549",
-            "EN-9.1.4.4",
-            "ACT",
-            "RGAAv4",
-            "RGAA-10.4.2",
-        ],
+        tags: &["cat.sensory-and-visual-cues", "wcag2aa", "wcag144", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "Zooming and scaling must not be disabled",
         description: "Remove user-scalable=no and ensure maximum-scale is at least 2.0 on <meta name=\"viewport\">.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/resize-text.html",
-    };
-}
+    },
+    run: run_meta_viewport,
+};
 
-impl Rule for MetaViewport {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if el.tag != "meta" {
-                continue;
-            }
-            if !el
-                .attr("name")
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case("viewport"))
-            {
-                continue;
-            }
-            let Some(content) = el.attr("content") else {
-                continue;
-            };
-            if viewport_restricts_zoom(content, 2.0, None) {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+fn run_meta_viewport(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if el.tag != "meta" {
+            continue;
+        }
+        if !el
+            .attr("name")
+            .is_some_and(|n| n.trim().eq_ignore_ascii_case("viewport"))
+        {
+            continue;
+        }
+        let Some(content) = el.attr("content") else {
+            continue;
+        };
+        if viewport_restricts_zoom(content, 2.0, None) {
+            out.push(Violation::from_node(&META_VIEWPORT.meta, doc, el.id));
         }
     }
 }
@@ -268,29 +193,20 @@ fn viewport_restricts_zoom(content: &str, min_max_scale: f64, lower_bound: Optio
     }
 }
 
-impl MetaRefresh {
-    pub const META: RuleMeta = RuleMeta {
+pub const META_REFRESH: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "meta-refresh",
         impact: Impact::Critical,
         wcag: "2.2.1 (A)",
-        tags: &[
-            "cat.time-and-media",
-            "wcag2a",
-            "wcag221",
-            "TTv5",
-            "TT8.a",
-            "EN-301-549",
-            "EN-9.2.2.1",
-            "RGAAv4",
-            "RGAA-13.1.2",
-        ],
+        tags: &["cat.time-and-media", "wcag2a", "wcag221"],
         enabled_by_default: true,
         needs_review: false,
         help: "Timed <meta http-equiv=\"refresh\"> must not be used",
         description: "Avoid <meta http-equiv=\"refresh\"> with a non-zero delay, which disorients users and screen readers.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/timing-adjustable.html",
-    };
-}
+    },
+    run: run_meta_refresh,
+};
 
 /// Parses `<meta http-equiv="refresh" content="...">` delay per HTML5 §4.2.5.3.
 /// Delay must begin with an ASCII digit (leading `+` or `-` is invalid).
@@ -329,139 +245,101 @@ fn first_valid_meta_refresh(doc: &Document) -> Option<(NodeId, f64)> {
     None
 }
 
-impl Rule for MetaRefresh {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        if let Some((id, delay)) = first_valid_meta_refresh(doc)
-            && delay > 0.0
-            && delay <= 72_000.0
-        {
-            out.push(Violation::from_node(&self.meta(), doc, id));
-        }
+fn run_meta_refresh(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    if let Some((id, delay)) = first_valid_meta_refresh(doc)
+        && delay > 0.0
+        && delay <= 72_000.0
+    {
+        out.push(Violation::from_node(&META_REFRESH.meta, doc, id));
     }
 }
 
-impl HtmlXmlLangMismatch {
-    pub const META: RuleMeta = RuleMeta {
+pub const HTML_XML_LANG_MISMATCH: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "html-xml-lang-mismatch",
         impact: Impact::Moderate,
         wcag: "3.1.1 (A)",
-        tags: &[
-            "cat.language",
-            "wcag2a",
-            "wcag311",
-            "EN-301-549",
-            "EN-9.3.1.1",
-            "ACT",
-            "RGAAv4",
-            "RGAA-8.3.1",
-        ],
+        tags: &["cat.language", "wcag2a", "wcag311", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "HTML elements with lang and xml:lang must have the same base language",
         description: "Ensure that <html> elements with both valid lang and xml:lang attributes agree on the primary language subtag.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/language-of-page.html",
+    },
+    run: run_html_xml_lang_mismatch,
+};
+
+fn run_html_xml_lang_mismatch(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
+        return;
     };
-}
-
-impl Rule for HtmlXmlLangMismatch {
-    fn meta(&self) -> RuleMeta {
-        Self::META
+    let Some(lang) = html_el
+        .attr("lang")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let Some(xml_lang) = html_el
+        .attr("xml:lang")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    if !is_valid_bcp47_primary(lang) || !is_valid_bcp47_primary(xml_lang) {
+        return;
     }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
-            return;
-        };
-        let Some(lang) = html_el
-            .attr("lang")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        let Some(xml_lang) = html_el
-            .attr("xml:lang")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        if !is_valid_bcp47_primary(lang) || !is_valid_bcp47_primary(xml_lang) {
-            return;
-        }
-        let primary_lang = lang.split('-').next().unwrap_or("");
-        let primary_xml = xml_lang.split('-').next().unwrap_or("");
-        if !primary_lang.eq_ignore_ascii_case(primary_xml) {
-            out.push(Violation::with_detail(
-                &self.meta(),
+    let primary_lang = lang.split('-').next().unwrap_or("");
+    let primary_xml = xml_lang.split('-').next().unwrap_or("");
+    if !primary_lang.eq_ignore_ascii_case(primary_xml) {
+        out.push(Violation::with_detail(
+                &HTML_XML_LANG_MISMATCH.meta,
                 doc,
                 html_el.id,
                 format!(
                     "<html> lang='{lang}' and xml:lang='{xml_lang}' have different primary language subtags."
                 ),
             ));
-        }
     }
 }
 
-impl ValidLang {
-    pub const META: RuleMeta = RuleMeta {
+pub const VALID_LANG: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "valid-lang",
         impact: Impact::Serious,
         wcag: "3.1.2 (AA)",
-        tags: &[
-            "cat.language",
-            "wcag2aa",
-            "wcag312",
-            "TTv5",
-            "TT11.b",
-            "EN-301-549",
-            "EN-9.3.1.2",
-            "ACT",
-            "RGAAv4",
-            "RGAA-8.8.1",
-        ],
+        tags: &["cat.language", "wcag2aa", "wcag312", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "lang attribute must have a valid value",
         description: "Ensure every lang attribute has a valid BCP 47 language tag.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/language-of-parts.html",
-    };
-}
+    },
+    run: run_valid_lang,
+};
 
-impl Rule for ValidLang {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if el.tag == "html" || !doc.is_rendered(el.id) {
-                continue;
-            }
-            if !owns_visible_text(doc, el.id) {
-                continue;
-            }
-            for attr_name in ["lang", "xml:lang"] {
-                if let Some(raw) = el.attr(attr_name) {
-                    if raw.is_empty() {
-                        continue;
-                    }
-                    if raw.trim().is_empty() || !is_valid_bcp47_primary(raw) {
-                        out.push(Violation::with_detail(
-                            &self.meta(),
-                            doc,
-                            el.id,
-                            format!(
-                                "Invalid BCP 47 language tag '{raw}' in {attr_name} attribute."
-                            ),
-                        ));
-                        break;
-                    }
+fn run_valid_lang(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if el.tag == "html" || !doc.is_rendered(el.id) {
+            continue;
+        }
+        if !owns_visible_text(doc, el.id) {
+            continue;
+        }
+        for attr_name in ["lang", "xml:lang"] {
+            if let Some(raw) = el.attr(attr_name) {
+                if raw.is_empty() {
+                    continue;
+                }
+                if raw.trim().is_empty() || !is_valid_bcp47_primary(raw) {
+                    out.push(Violation::with_detail(
+                        &VALID_LANG.meta,
+                        doc,
+                        el.id,
+                        format!("Invalid BCP 47 language tag '{raw}' in {attr_name} attribute."),
+                    ));
+                    break;
                 }
             }
         }
@@ -511,8 +389,8 @@ fn owns_visible_text(doc: &Document, id: NodeId) -> bool {
     false
 }
 
-impl MetaRefreshNoExceptions {
-    pub const META: RuleMeta = RuleMeta {
+pub const META_REFRESH_NO_EXCEPTIONS: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "meta-refresh-no-exceptions",
         impact: Impact::Critical,
         wcag: "2.2.4 / 3.2.5 (AAA)",
@@ -522,25 +400,28 @@ impl MetaRefreshNoExceptions {
         help: "Delayed refresh must not be used",
         description: "Ensure <meta http-equiv=\"refresh\"> is not used for any delayed refresh (no 20-hour exception).",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/interruptions.html",
-    };
+    },
+    run: run_meta_refresh_no_exceptions,
+};
+
+fn run_meta_refresh_no_exceptions(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    if let Some((id, delay)) = first_valid_meta_refresh(doc)
+        && delay > 0.0
+    {
+        out.push(Violation::from_node(
+            &META_REFRESH_NO_EXCEPTIONS.meta,
+            doc,
+            id,
+        ));
+    }
 }
 
-impl Rule for MetaRefreshNoExceptions {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        if let Some((id, delay)) = first_valid_meta_refresh(doc)
-            && delay > 0.0
-        {
-            out.push(Violation::from_node(&self.meta(), doc, id));
-        }
-    }
-}
-
-impl MetaViewportLarge {
-    pub const META: RuleMeta = RuleMeta {
+pub const META_VIEWPORT_LARGE: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "meta-viewport-large",
         impact: Impact::Minor,
         wcag: "1.4.4 (Best Practice)",
@@ -550,168 +431,141 @@ impl MetaViewportLarge {
         help: "Users should be able to zoom and scale the text up to 500%",
         description: "Ensure <meta name=\"viewport\"> does not disable zooming and allows maximum-scale of at least 5.0.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/resize-text.html",
-    };
-}
+    },
+    run: run_meta_viewport_large,
+};
 
-impl Rule for MetaViewportLarge {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if el.tag != "meta" {
-                continue;
-            }
-            if !el
-                .attr("name")
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case("viewport"))
-            {
-                continue;
-            }
-            let Some(content) = el.attr("content") else {
-                continue;
-            };
-            if viewport_restricts_zoom(content, 5.0, Some(2.0)) {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+fn run_meta_viewport_large(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if el.tag != "meta" {
+            continue;
+        }
+        if !el
+            .attr("name")
+            .is_some_and(|n| n.trim().eq_ignore_ascii_case("viewport"))
+        {
+            continue;
+        }
+        let Some(content) = el.attr("content") else {
+            continue;
+        };
+        if viewport_restricts_zoom(content, 5.0, Some(2.0)) {
+            out.push(Violation::from_node(&META_VIEWPORT_LARGE.meta, doc, el.id));
         }
     }
 }
 
-impl Bypass {
-    pub const META: RuleMeta = RuleMeta {
+pub const BYPASS: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "bypass",
         impact: Impact::Serious,
         wcag: "2.4.1 (A)",
-        tags: &[
-            "cat.keyboard",
-            "wcag2a",
-            "wcag241",
-            "section508",
-            "section508.22.o",
-            "TTv5",
-            "TT9.a",
-            "EN-301-549",
-            "EN-9.2.4.1",
-            "RGAAv4",
-            "RGAA-12.7.1",
-        ],
+        tags: &["cat.keyboard", "wcag2a", "wcag241"],
         enabled_by_default: true,
         needs_review: false,
         help: "Page must have means to bypass repeated blocks",
         description: "Provide a <main> landmark, heading, or same-page skip link so keyboard users can bypass repeated navigation.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/bypass-blocks.html",
+    },
+    run: run_bypass,
+};
+
+fn run_bypass(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
+        return;
     };
-}
-
-impl Rule for Bypass {
-    fn meta(&self) -> RuleMeta {
-        Self::META
+    let Some(body_el) = doc.elements().find(|n| n.tag == "body") else {
+        return;
+    };
+    if !has_visible_body_content(doc, body_el.id) {
+        return;
     }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let Some(html_el) = doc.elements().find(|n| n.tag == "html") else {
-            return;
-        };
-        let Some(body_el) = doc.elements().find(|n| n.tag == "body") else {
-            return;
-        };
-        if !has_visible_body_content(doc, body_el.id) {
-            return;
+    // Only require a bypass mechanism when a repeated/navigation block
+    // appears before main content in document order.
+    let repeated_blocks: Vec<NodeId> = doc
+        .elements()
+        .filter(|el| {
+            doc.is_in_accessibility_tree(el.id)
+                && doc.ancestors(el.id).any(|a| a == body_el.id)
+                && is_repeated_block(doc, el)
+                && has_visible_body_content(doc, el.id)
+        })
+        .map(|el| el.id)
+        .collect();
+    let Some(&first_block_id) = repeated_blocks.first() else {
+        return;
+    };
+    let is_inside_repeated_block = |id: NodeId| -> bool {
+        repeated_blocks.contains(&id) || doc.ancestors(id).any(|aid| repeated_blocks.contains(&aid))
+    };
+    // Check whether any rendered content appears outside repeated blocks
+    // after the first repeated block (otherwise the block is after main content).
+    let has_content_after_block = doc.elements().any(|el| {
+        el.id > first_block_id
+            && doc.is_rendered(el.id)
+            && doc.ancestors(el.id).any(|a| a == body_el.id)
+            && !is_inside_repeated_block(el.id)
+            && (doc.has_direct_text(el.id)
+                || matches!(
+                    el.tag.as_str(),
+                    "img" | "svg" | "input" | "iframe" | "video" | "canvas"
+                ))
+    });
+    if !has_content_after_block {
+        return;
+    }
+    let has_bypass = doc.elements().any(|el| {
+        if !doc.is_in_accessibility_tree(el.id) {
+            return false;
         }
-        // Only require a bypass mechanism when a repeated/navigation block
-        // appears before main content in document order.
-        let repeated_blocks: Vec<NodeId> = doc
-            .elements()
-            .filter(|el| {
-                doc.is_in_accessibility_tree(el.id)
-                    && doc.ancestors(el.id).contains(&body_el.id)
-                    && is_repeated_block(doc, el)
-                    && has_visible_body_content(doc, el.id)
-            })
-            .map(|el| el.id)
-            .collect();
-        let Some(&first_block_id) = repeated_blocks.first() else {
-            return;
-        };
-        let is_inside_repeated_block = |id: NodeId| -> bool {
-            repeated_blocks.contains(&id)
-                || doc
-                    .ancestors(id)
-                    .into_iter()
-                    .any(|aid| repeated_blocks.contains(&aid))
-        };
-        // Check whether any rendered content appears outside repeated blocks
-        // after the first repeated block (otherwise the block is after main content).
-        let has_content_after_block = doc.elements().any(|el| {
-            el.id > first_block_id
-                && doc.is_rendered(el.id)
-                && doc.ancestors(el.id).contains(&body_el.id)
-                && !is_inside_repeated_block(el.id)
-                && (doc.has_direct_text(el.id)
-                    || matches!(
-                        el.tag.as_str(),
-                        "img" | "svg" | "input" | "iframe" | "video" | "canvas"
-                    ))
-        });
-        if !has_content_after_block {
-            return;
+        let role = effective_role(doc, el);
+        if role == Some("main") && !is_inside_repeated_block(el.id) {
+            return true;
         }
-        let has_bypass = doc.elements().any(|el| {
-            if !doc.is_in_accessibility_tree(el.id) {
-                return false;
-            }
-            let role = effective_role(doc, el);
-            if role == Some("main") && !is_inside_repeated_block(el.id) {
+        if role == Some("heading") && el.id > first_block_id && !is_inside_repeated_block(el.id) {
+            return true;
+        }
+        if el.tag == "a"
+            && let Some(href) = el.attr("href").map(str::trim)
+            && let Some(target_id) = href.strip_prefix('#').filter(|id| !id.is_empty())
+            && let Some(tid) = doc.find_by_id(target_id)
+            && doc.is_in_accessibility_tree(tid)
+            && tid > first_block_id
+        {
+            // Valid if the target is outside repeated blocks, or at the trailing edge
+            // of a repeated block with no remaining visible/focusable content after it.
+            if !is_inside_repeated_block(tid) {
                 return true;
             }
-            if role == Some("heading") && el.id > first_block_id && !is_inside_repeated_block(el.id)
-            {
-                return true;
-            }
-            if el.tag == "a"
-                && let Some(href) = el.attr("href").map(str::trim)
-                && let Some(target_id) = href.strip_prefix('#').filter(|id| !id.is_empty())
-                && let Some(tid) = doc.find_by_id(target_id)
-                && doc.is_in_accessibility_tree(tid)
-                && tid > first_block_id
-            {
-                // Valid if the target is outside repeated blocks, or at the trailing edge
-                // of a repeated block with no remaining visible/focusable content after it.
-                if !is_inside_repeated_block(tid) {
-                    return true;
-                }
-                let has_later_block_content = doc.elements().any(|other| {
-                    other.id >= tid
-                        && is_inside_repeated_block(other.id)
-                        && doc.is_in_accessibility_tree(other.id)
-                        && (doc.has_direct_text(other.id) || is_sequentially_focusable(other))
-                });
-                if !has_later_block_content {
-                    return true;
-                }
-            }
-            false
-        });
-        if !has_bypass {
-            // If an interactive JS `onclick` control precedes the first repeated block,
-            // static analysis cannot prove whether it hides/skips the block — mark incomplete.
-            let has_js_bypass_candidate = doc.elements().any(|el| {
-                el.id < first_block_id
-                    && doc.is_in_accessibility_tree(el.id)
-                    && doc.ancestors(el.id).contains(&body_el.id)
-                    && el.attr("onclick").is_some_and(|v| !v.trim().is_empty())
-                    && (is_sequentially_focusable(el)
-                        || matches!(el.tag.as_str(), "button" | "a")
-                        || matches!(effective_role(doc, el), Some("button" | "link")))
+            let has_later_block_content = doc.elements().any(|other| {
+                other.id >= tid
+                    && is_inside_repeated_block(other.id)
+                    && doc.is_in_accessibility_tree(other.id)
+                    && (doc.has_direct_text(other.id) || is_sequentially_focusable(other))
             });
-            let mut v = Violation::from_node(&self.meta(), doc, html_el.id);
-            if has_js_bypass_candidate {
-                v = v.into_incomplete();
+            if !has_later_block_content {
+                return true;
             }
-            out.push(v);
         }
+        false
+    });
+    if !has_bypass {
+        // If an interactive JS `onclick` control precedes the first repeated block,
+        // static analysis cannot prove whether it hides/skips the block — mark incomplete.
+        let has_js_bypass_candidate = doc.elements().any(|el| {
+            el.id < first_block_id
+                && doc.is_in_accessibility_tree(el.id)
+                && doc.ancestors(el.id).any(|a| a == body_el.id)
+                && el.attr("onclick").is_some_and(|v| !v.trim().is_empty())
+                && (is_sequentially_focusable(el)
+                    || matches!(el.tag.as_str(), "button" | "a")
+                    || matches!(effective_role(doc, el), Some("button" | "link")))
+        });
+        let mut v = Violation::from_node(&BYPASS.meta, doc, html_el.id);
+        if has_js_bypass_candidate {
+            v = v.into_incomplete();
+        }
+        out.push(v);
     }
 }
 
@@ -750,159 +604,142 @@ fn has_visible_body_content(doc: &Document, id: NodeId) -> bool {
     false
 }
 
-impl SkipLink {
-    pub const META: RuleMeta = RuleMeta {
+pub const SKIP_LINK: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "skip-link",
         impact: Impact::Moderate,
         wcag: "2.4.1 (Best Practice)",
-        tags: &["cat.keyboard", "best-practice", "RGAAv4", "RGAA-12.7.1"],
+        tags: &["cat.keyboard", "best-practice"],
         enabled_by_default: true,
         needs_review: false,
         help: "The skip-link target should exist and be focusable",
         description: "Ensure the first focusable skip link points to an existing, visible target ID in the document.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/bypass-blocks.html",
+    },
+    run: run_skip_link,
+};
+
+fn run_skip_link(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let Some(body_id) = doc.elements().find(|n| n.tag == "body").map(|n| n.id) else {
+        return;
     };
-}
-
-impl Rule for SkipLink {
-    fn meta(&self) -> RuleMeta {
-        Self::META
+    let first_focusable = doc.elements().find(|el| {
+        doc.is_rendered(el.id)
+            && is_sequentially_focusable(el)
+            && doc.ancestors(el.id).any(|a| a == body_id)
+    });
+    let Some(link) = first_focusable else {
+        return;
+    };
+    if link.tag != "a" {
+        return;
     }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let Some(body_id) = doc.elements().find(|n| n.tag == "body").map(|n| n.id) else {
-            return;
-        };
-        let first_focusable = doc.elements().find(|el| {
-            doc.is_rendered(el.id)
-                && is_sequentially_focusable(el)
-                && doc.ancestors(el.id).contains(&body_id)
-        });
-        let Some(link) = first_focusable else {
-            return;
-        };
-        if link.tag != "a" {
-            return;
-        }
-        let Some(href) = link.attr("href").map(str::trim) else {
-            return;
-        };
-        let Some(target_id) = href.strip_prefix('#').filter(|id| !id.is_empty()) else {
-            return;
-        };
-        let valid_target = doc
-            .find_by_id(target_id)
-            .is_some_and(|tid| doc.is_in_accessibility_tree(tid));
-        if !valid_target {
-            out.push(Violation::with_detail(
-                &self.meta(),
-                doc,
-                link.id,
-                format!("Skip link target '#{target_id}' is missing or hidden."),
-            ));
-        }
+    let Some(href) = link.attr("href").map(str::trim) else {
+        return;
+    };
+    let Some(target_id) = href.strip_prefix('#').filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let valid_target = doc
+        .find_by_id(target_id)
+        .is_some_and(|tid| doc.is_in_accessibility_tree(tid));
+    if !valid_target {
+        out.push(Violation::with_detail(
+            &SKIP_LINK.meta,
+            doc,
+            link.id,
+            format!("Skip link target '#{target_id}' is missing or hidden."),
+        ));
     }
 }
 
-impl AvoidInlineSpacing {
-    pub const META: RuleMeta = RuleMeta {
+pub const AVOID_INLINE_SPACING: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "avoid-inline-spacing",
         impact: Impact::Serious,
         wcag: "1.4.12 (AA)",
-        tags: &[
-            "cat.structure",
-            "wcag21aa",
-            "wcag1412",
-            "EN-301-549",
-            "EN-9.1.4.12",
-            "ACT",
-        ],
+        tags: &["cat.structure", "wcag21aa", "wcag1412", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "Inline text spacing must be adjustable with custom stylesheets",
         description: "Avoid !important on inline line-height, letter-spacing, or word-spacing styles so users can override text spacing.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/text-spacing.html",
-    };
-}
+    },
+    run: run_avoid_inline_spacing,
+};
 
-impl Rule for AvoidInlineSpacing {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
+fn run_avoid_inline_spacing(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let style_font_sizes = StyleFontSizes::from_doc(doc);
+    let mut reported: HashSet<NodeId> = HashSet::new();
 
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let style_font_sizes = StyleFontSizes::from_doc(doc);
-        let mut reported: HashSet<NodeId> = HashSet::new();
+    for el in doc.elements() {
+        if !doc.is_rendered(el.id) || !doc.has_direct_text(el.id) {
+            continue;
+        }
+        // Build ancestor chain from root down to `el`.
+        let mut chain: Vec<NodeId> = doc.ancestors(el.id).collect();
+        chain.reverse();
+        chain.push(el.id);
 
-        for el in doc.elements() {
-            if !doc.is_rendered(el.id) || !doc.has_direct_text(el.id) {
+        // Skip elements that are hidden off-screen (e.g. position: absolute; left: -9999px).
+        if chain
+            .iter()
+            .any(|&nid| doc.node(nid).is_some_and(is_offscreen_hidden))
+        {
+            continue;
+        }
+
+        // Cascade font-size and inline spacing declarations from ancestors to `el`.
+        let mut cur_font_size = 16.0_f64;
+        let mut eff_line_height: Option<EffectiveSpacing> = None;
+        let mut eff_letter_spacing: Option<EffectiveSpacing> = None;
+        let mut eff_word_spacing: Option<EffectiveSpacing> = None;
+
+        for &nid in &chain {
+            let Some(node) = doc.node(nid) else {
+                continue;
+            };
+            if !node.is_element() {
                 continue;
             }
-            // Build ancestor chain from root down to `el`.
-            let mut chain = doc.ancestors(el.id);
-            chain.reverse();
-            chain.push(el.id);
+            cur_font_size = resolve_node_font_size(node, cur_font_size, &style_font_sizes);
+            if let Some(style) = node.attr("style") {
+                apply_inline_spacing(
+                    nid,
+                    style,
+                    cur_font_size,
+                    &mut eff_line_height,
+                    &mut eff_letter_spacing,
+                    &mut eff_word_spacing,
+                );
+            }
+        }
 
-            // Skip elements that are hidden off-screen (e.g. position: absolute; left: -9999px).
-            if chain
-                .iter()
-                .any(|&nid| doc.node(nid).is_some_and(is_offscreen_hidden))
-            {
+        let checks = [
+            ("line-height", eff_line_height, 1.5),
+            ("letter-spacing", eff_letter_spacing, 0.12),
+            ("word-spacing", eff_word_spacing, 0.16),
+        ];
+        for (prop_name, effective, min_ratio) in checks {
+            let Some(eff) = effective else {
+                continue;
+            };
+            if !eff.important {
                 continue;
             }
-
-            // Cascade font-size and inline spacing declarations from ancestors to `el`.
-            let mut cur_font_size = 16.0_f64;
-            let mut eff_line_height: Option<EffectiveSpacing> = None;
-            let mut eff_letter_spacing: Option<EffectiveSpacing> = None;
-            let mut eff_word_spacing: Option<EffectiveSpacing> = None;
-
-            for &nid in &chain {
-                let Some(node) = doc.node(nid) else {
-                    continue;
-                };
-                if !node.is_element() {
-                    continue;
-                }
-                cur_font_size = resolve_node_font_size(node, cur_font_size, &style_font_sizes);
-                if let Some(style) = node.attr("style") {
-                    apply_inline_spacing(
-                        nid,
-                        style,
-                        cur_font_size,
-                        &mut eff_line_height,
-                        &mut eff_letter_spacing,
-                        &mut eff_word_spacing,
-                    );
-                }
-            }
-
-            let checks = [
-                ("line-height", eff_line_height, 1.5),
-                ("letter-spacing", eff_letter_spacing, 0.12),
-                ("word-spacing", eff_word_spacing, 0.16),
-            ];
-            for (prop_name, effective, min_ratio) in checks {
-                let Some(eff) = effective else {
-                    continue;
-                };
-                if !eff.important {
-                    continue;
-                }
-                let ratio = match eff.value {
-                    ResolvedSpacing::Ratio(r) => r,
-                    ResolvedSpacing::Px(px) => px / cur_font_size,
-                };
-                if ratio < min_ratio - 1e-6 && reported.insert(eff.node_id) {
-                    out.push(Violation::with_detail(
-                        &self.meta(),
-                        doc,
-                        eff.node_id,
-                        format!(
-                            "Inline style sets '{prop_name}' with !important below WCAG 1.4.12 minimum."
-                        ),
-                    ));
-                }
+            let ratio = match eff.value {
+                ResolvedSpacing::Ratio(r) => r,
+                ResolvedSpacing::Px(px) => px / cur_font_size,
+            };
+            if ratio < min_ratio - 1e-6 && reported.insert(eff.node_id) {
+                out.push(Violation::with_detail(
+                    &AVOID_INLINE_SPACING.meta,
+                    doc,
+                    eff.node_id,
+                    format!(
+                        "Inline style sets '{prop_name}' with !important below WCAG 1.4.12 minimum."
+                    ),
+                ));
             }
         }
     }

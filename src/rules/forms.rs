@@ -7,136 +7,88 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::accname::{accessible_name, collect_raw_text};
 use crate::aria::{effective_role, is_effectively_presentational, is_interactive_control};
 use crate::ir::{Document, MAX_TRAVERSAL_DEPTH, Node, NodeId, normalize_whitespace};
-use crate::rule::{AuditOptions, ConformanceProfile, Impact, Rule, RuleMeta, Violation};
+use crate::rule::{AuditOptions, Impact, RuleEntry, RuleMeta, Violation};
 
-pub struct FormLabel;
-pub struct SelectName;
-pub struct AutocompleteValid;
-pub struct FormFieldMultipleLabels;
-pub struct LabelContentNameMismatch;
-pub struct LabelTitleOnly;
-pub struct Accesskeys;
-
-impl FormLabel {
-    pub const META: RuleMeta = RuleMeta {
+pub const FORM_LABEL: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "label",
         impact: Impact::Critical,
         wcag: "4.1.2 (A)",
-        tags: &[
-            "cat.forms",
-            "wcag2a",
-            "wcag412",
-            "section508",
-            "section508.22.n",
-            "TTv5",
-            "TT5.c",
-            "EN-301-549",
-            "EN-9.4.1.2",
-            "ACT",
-            "RGAAv4",
-            "RGAA-11.1.1",
-        ],
+        tags: &["cat.forms", "wcag2a", "wcag412", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "Form elements must have labels",
         description: "Associate every <input> and <textarea> with a <label>, aria-label, aria-labelledby, or title.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/name-role-value.html",
-    };
-}
+    },
+    run: run_form_label,
+};
 
-impl Rule for FormLabel {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        self.run_with_options(doc, &AuditOptions::default(), out);
-    }
-
-    fn run_with_options(&self, doc: &Document, options: &AuditOptions, out: &mut Vec<Violation>) {
-        let allow_placeholder = options.profile == ConformanceProfile::W3cAct;
-        for el in doc.elements() {
-            if !doc.is_in_accessibility_tree(el.id) {
-                continue;
-            }
-            if is_effectively_presentational(el) {
-                continue;
-            }
-            let needs_label = match el.tag.as_str() {
-                "textarea" => true,
-                "input" => {
-                    let ty = el
-                        .attr("type")
-                        .map_or("text", str::trim)
-                        .to_ascii_lowercase();
-                    !matches!(
-                        ty.as_str(),
-                        "hidden" | "button" | "submit" | "reset" | "image"
-                    )
-                }
-                _ => false,
-            };
-            if !needs_label {
-                continue;
-            }
-            if !accessible_name(doc, el.id).is_empty() {
-                continue;
-            }
-            if allow_placeholder
-                && el
-                    .attr("placeholder")
-                    .is_some_and(|p| !normalize_whitespace(p).is_empty())
-            {
-                continue;
-            }
-            out.push(Violation::from_node(&self.meta(), doc, el.id));
+fn run_form_label(doc: &Document, options: &AuditOptions, out: &mut Vec<Violation>) {
+    let allow_placeholder = options.allow_placeholder_label;
+    for el in doc.elements() {
+        if !doc.is_in_accessibility_tree(el.id) {
+            continue;
         }
+        if is_effectively_presentational(el) {
+            continue;
+        }
+        let needs_label = match el.tag.as_str() {
+            "textarea" => true,
+            "input" => {
+                let ty = el
+                    .attr("type")
+                    .map_or("text", str::trim)
+                    .to_ascii_lowercase();
+                !matches!(
+                    ty.as_str(),
+                    "hidden" | "button" | "submit" | "reset" | "image"
+                )
+            }
+            _ => false,
+        };
+        if !needs_label {
+            continue;
+        }
+        if !accessible_name(doc, el.id).is_empty() {
+            continue;
+        }
+        if allow_placeholder
+            && el
+                .attr("placeholder")
+                .is_some_and(|p| !normalize_whitespace(p).is_empty())
+        {
+            continue;
+        }
+        out.push(Violation::from_node(&FORM_LABEL.meta, doc, el.id));
     }
 }
 
-impl SelectName {
-    pub const META: RuleMeta = RuleMeta {
+pub const SELECT_NAME: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "select-name",
         impact: Impact::Critical,
         wcag: "4.1.2 (A)",
-        tags: &[
-            "cat.forms",
-            "wcag2a",
-            "wcag412",
-            "section508",
-            "section508.22.n",
-            "TTv5",
-            "TT5.c",
-            "EN-301-549",
-            "EN-9.4.1.2",
-            "ACT",
-            "RGAAv4",
-            "RGAA-11.1.1",
-        ],
+        tags: &["cat.forms", "wcag2a", "wcag412", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "<select> elements must have an accessible name",
         description: "Associate every <select> element with a <label>, aria-label, aria-labelledby, or title.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/name-role-value.html",
-    };
-}
+    },
+    run: run_select_name,
+};
 
-impl Rule for SelectName {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if el.tag != "select" || !doc.is_in_accessibility_tree(el.id) {
-                continue;
-            }
-            if is_effectively_presentational(el) {
-                continue;
-            }
-            if accessible_name(doc, el.id).is_empty() {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+fn run_select_name(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if el.tag != "select" || !doc.is_in_accessibility_tree(el.id) {
+            continue;
+        }
+        if is_effectively_presentational(el) {
+            continue;
+        }
+        if accessible_name(doc, el.id).is_empty() {
+            out.push(Violation::from_node(&SELECT_NAME.meta, doc, el.id));
         }
     }
 }
@@ -308,207 +260,171 @@ fn is_contact_autofill_field(token: &str) -> bool {
     )
 }
 
-impl AutocompleteValid {
-    pub const META: RuleMeta = RuleMeta {
+pub const AUTOCOMPLETE_VALID: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "autocomplete-valid",
         impact: Impact::Serious,
         wcag: "1.3.5 (AA)",
-        tags: &[
-            "cat.forms",
-            "wcag21aa",
-            "wcag135",
-            "EN-301-549",
-            "EN-9.1.3.5",
-            "ACT",
-            "RGAAv4",
-            "RGAA-11.13.1",
-        ],
+        tags: &["cat.forms", "wcag21aa", "wcag135", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "autocomplete attribute must be used correctly",
         description: "Ensure autocomplete attributes on form fields contain valid WHATWG HTML autofill tokens.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/identify-input-purpose.html",
-    };
-}
+    },
+    run: run_autocomplete_valid,
+};
 
-impl Rule for AutocompleteValid {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if !is_labelable_form_control(el) || !doc.is_in_accessibility_tree(el.id) {
-                continue;
-            }
-            if el.has_attr("disabled")
-                || el
-                    .attr("aria-disabled")
-                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
-            {
-                continue;
-            }
-            let Some(raw) = el
-                .attr("autocomplete")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if !is_valid_autocomplete_value(raw) {
-                out.push(Violation::with_detail(
-                    &self.meta(),
-                    doc,
-                    el.id,
-                    format!("Invalid autocomplete attribute value '{raw}'."),
-                ));
-            }
+fn run_autocomplete_valid(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if !is_labelable_form_control(el) || !doc.is_in_accessibility_tree(el.id) {
+            continue;
+        }
+        if el.has_attr("disabled")
+            || el
+                .attr("aria-disabled")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        {
+            continue;
+        }
+        let Some(raw) = el
+            .attr("autocomplete")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if !is_valid_autocomplete_value(raw) {
+            out.push(Violation::with_detail(
+                &AUTOCOMPLETE_VALID.meta,
+                doc,
+                el.id,
+                format!("Invalid autocomplete attribute value '{raw}'."),
+            ));
         }
     }
 }
 
-impl FormFieldMultipleLabels {
-    pub const META: RuleMeta = RuleMeta {
+pub const FORM_FIELD_MULTIPLE_LABELS: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "form-field-multiple-labels",
         impact: Impact::Moderate,
         wcag: "3.3.2 (A)",
-        tags: &[
-            "cat.forms",
-            "wcag2a",
-            "wcag332",
-            "TTv5",
-            "TT5.c",
-            "EN-301-549",
-            "EN-9.3.3.2",
-            "RGAAv4",
-            "RGAA-11.2.1",
-        ],
+        tags: &["cat.forms", "wcag2a", "wcag332"],
         enabled_by_default: true,
         needs_review: true,
         help: "Form field must not have multiple label elements",
         description: "Associate each form control with at most one <label> element.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/labels-or-instructions.html",
-    };
-}
+    },
+    run: run_form_field_multiple_labels,
+};
 
-impl Rule for FormFieldMultipleLabels {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if !is_labelable_form_control(el) || !doc.is_in_accessibility_tree(el.id) {
-                continue;
-            }
-            let labels = associated_label_ids(doc, el);
-            if labels.len() > 1 {
-                out.push(Violation::with_detail(
-                    &self.meta(),
-                    doc,
-                    el.id,
-                    format!(
-                        "Form control has {} associated <label> elements.",
-                        labels.len()
-                    ),
-                ));
-            }
+fn run_form_field_multiple_labels(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    for el in doc.elements() {
+        if !is_labelable_form_control(el) || !doc.is_in_accessibility_tree(el.id) {
+            continue;
+        }
+        let labels = associated_label_ids(doc, el);
+        if labels.len() > 1 {
+            out.push(Violation::with_detail(
+                &FORM_FIELD_MULTIPLE_LABELS.meta,
+                doc,
+                el.id,
+                format!(
+                    "Form control has {} associated <label> elements.",
+                    labels.len()
+                ),
+            ));
         }
     }
 }
 
-impl LabelContentNameMismatch {
-    pub const META: RuleMeta = RuleMeta {
+pub const LABEL_CONTENT_NAME_MISMATCH: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "label-content-name-mismatch",
         impact: Impact::Serious,
         wcag: "2.5.3 (A)",
-        tags: &[
-            "cat.semantics",
-            "wcag21a",
-            "wcag253",
-            "EN-301-549",
-            "EN-9.2.5.3",
-            "RGAAv4",
-            "RGAA-6.1.5",
-        ],
+        tags: &["cat.semantics", "wcag21a", "wcag253"],
         enabled_by_default: true,
         needs_review: false,
         help: "Elements must have their visible text as part of their accessible name",
         description: "When an interactive element has visible text and aria-label or aria-labelledby, the accessible name must contain the visible text.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/label-in-name.html",
-    };
-}
+    },
+    run: run_label_content_name_mismatch,
+};
 
-impl Rule for LabelContentNameMismatch {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let style_hints = LabelStyleHints::from_doc(doc);
-        for el in doc.elements() {
-            if el.tag == "select"
-                || !doc.is_in_accessibility_tree(el.id)
-                || crate::rules::computed::is_visually_hidden(doc, el.id)
-                || style_hints.is_visually_hidden(el)
-            {
-                continue;
-            }
-            if !el.has_attr("aria-label") && !el.has_attr("aria-labelledby") {
-                continue;
-            }
-            let role = effective_role(doc, el);
-            let supports_content_label = is_interactive_control(doc, el)
-                || matches!(
-                    role,
-                    Some(
-                        "button"
-                            | "checkbox"
-                            | "link"
-                            | "menuitem"
-                            | "menuitemcheckbox"
-                            | "menuitemradio"
-                            | "option"
-                            | "radio"
-                            | "switch"
-                            | "tab"
-                            | "treeitem"
-                    )
-                );
-            if !supports_content_label {
-                continue;
-            }
-            if style_hints.is_icon_font(el) {
-                continue;
-            }
-            let raw_visible = normalize_whitespace(&collect_visible_text(doc, el.id, &style_hints));
-            if raw_visible.is_empty() {
-                continue;
-            }
-            // WCAG 2.5.3: single non-digit icon glyphs (e.g. "X", "+", "×") are non-text UI symbols.
-            if raw_visible.chars().count() == 1
-                && raw_visible
-                    .chars()
-                    .next()
-                    .is_some_and(|c| !c.is_ascii_digit())
-            {
-                continue;
-            }
-            let visible = normalize_for_label_match(&raw_visible);
-            if visible.is_empty() {
-                continue;
-            }
-            let acc = normalize_for_label_match(&accessible_name(doc, el.id));
-            if !acc.is_empty() && !contains_word_sequence(&acc, &visible) {
-                out.push(Violation::with_detail(
-                    &self.meta(),
-                    doc,
-                    el.id,
-                    format!(
-                        "Accessible name '{acc}' does not contain visible label text '{visible}'."
-                    ),
-                ));
-            }
+fn run_label_content_name_mismatch(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    let style_hints = LabelStyleHints::from_doc(doc);
+    for el in doc.elements() {
+        if el.tag == "select"
+            || !doc.is_in_accessibility_tree(el.id)
+            || crate::rules::computed::is_visually_hidden(doc, el.id)
+            || style_hints.is_visually_hidden(el)
+        {
+            continue;
+        }
+        if !el.has_attr("aria-label") && !el.has_attr("aria-labelledby") {
+            continue;
+        }
+        let role = effective_role(doc, el);
+        let supports_content_label = is_interactive_control(doc, el)
+            || matches!(
+                role,
+                Some(
+                    "button"
+                        | "checkbox"
+                        | "link"
+                        | "menuitem"
+                        | "menuitemcheckbox"
+                        | "menuitemradio"
+                        | "option"
+                        | "radio"
+                        | "switch"
+                        | "tab"
+                        | "treeitem"
+                )
+            );
+        if !supports_content_label {
+            continue;
+        }
+        if style_hints.is_icon_font(el) {
+            continue;
+        }
+        let raw_visible = normalize_whitespace(&collect_visible_text(doc, el.id, &style_hints));
+        if raw_visible.is_empty() {
+            continue;
+        }
+        // WCAG 2.5.3: single non-digit icon glyphs (e.g. "X", "+", "×") are non-text UI symbols.
+        if raw_visible.chars().count() == 1
+            && raw_visible
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_ascii_digit())
+        {
+            continue;
+        }
+        let visible = normalize_for_label_match(&raw_visible);
+        if visible.is_empty() {
+            continue;
+        }
+        let acc = normalize_for_label_match(&accessible_name(doc, el.id));
+        if !acc.is_empty() && !contains_word_sequence(&acc, &visible) {
+            out.push(Violation::with_detail(
+                &LABEL_CONTENT_NAME_MISMATCH.meta,
+                doc,
+                el.id,
+                format!("Accessible name '{acc}' does not contain visible label text '{visible}'."),
+            ));
         }
     }
 }
@@ -922,8 +838,8 @@ fn normalize_for_label_match(input: &str) -> String {
     normalize_whitespace(&cleaned).to_ascii_lowercase()
 }
 
-impl LabelTitleOnly {
-    pub const META: RuleMeta = RuleMeta {
+pub const LABEL_TITLE_ONLY: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "label-title-only",
         impact: Impact::Serious,
         wcag: "3.3.2 (Best Practice)",
@@ -933,48 +849,43 @@ impl LabelTitleOnly {
         help: "Form elements should have a visible label",
         description: "Do not rely solely on title or aria-describedby to label form controls; provide a <label>, aria-label, or aria-labelledby.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/labels-or-instructions.html",
-    };
-}
+    },
+    run: run_label_title_only,
+};
 
-impl Rule for LabelTitleOnly {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if !is_labelable_form_control(el) || !doc.is_in_accessibility_tree(el.id) {
-                continue;
-            }
-            if is_effectively_presentational(el) {
-                continue;
-            }
-            let has_title_or_desc = el
-                .attr("title")
-                .is_some_and(|t| !normalize_whitespace(t).is_empty())
-                || el
-                    .attr("aria-describedby")
-                    .is_some_and(|d| !d.trim().is_empty());
-            if !has_title_or_desc {
-                continue;
-            }
-            let has_aria_label = el
-                .attr("aria-label")
-                .is_some_and(|l| !normalize_whitespace(l).is_empty());
-            let has_aria_labelledby = el.attr("aria-labelledby").is_some_and(|ids| {
-                ids.split_ascii_whitespace()
-                    .any(|id| doc.find_by_id(id).is_some())
-            });
-            let has_label_el = !associated_label_ids(doc, el).is_empty();
-            if !has_aria_label && !has_aria_labelledby && !has_label_el {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+fn run_label_title_only(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if !is_labelable_form_control(el) || !doc.is_in_accessibility_tree(el.id) {
+            continue;
+        }
+        if is_effectively_presentational(el) {
+            continue;
+        }
+        let has_title_or_desc = el
+            .attr("title")
+            .is_some_and(|t| !normalize_whitespace(t).is_empty())
+            || el
+                .attr("aria-describedby")
+                .is_some_and(|d| !d.trim().is_empty());
+        if !has_title_or_desc {
+            continue;
+        }
+        let has_aria_label = el
+            .attr("aria-label")
+            .is_some_and(|l| !normalize_whitespace(l).is_empty());
+        let has_aria_labelledby = el.attr("aria-labelledby").is_some_and(|ids| {
+            ids.split_ascii_whitespace()
+                .any(|id| doc.find_by_id(id).is_some())
+        });
+        let has_label_el = !associated_label_ids(doc, el).is_empty();
+        if !has_aria_label && !has_aria_labelledby && !has_label_el {
+            out.push(Violation::from_node(&LABEL_TITLE_ONLY.meta, doc, el.id));
         }
     }
 }
 
-impl Accesskeys {
-    pub const META: RuleMeta = RuleMeta {
+pub const ACCESSKEYS: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "accesskeys",
         impact: Impact::Serious,
         wcag: "2.4.1 (Best Practice)",
@@ -984,40 +895,35 @@ impl Accesskeys {
         help: "accesskey attribute value should be unique",
         description: "Ensure every accesskey attribute value is unique across the document.",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/keyboard.html",
-    };
-}
+    },
+    run: run_accesskeys,
+};
 
-impl Rule for Accesskeys {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let mut by_key: BTreeMap<String, Vec<NodeId>> = BTreeMap::new();
-        for el in doc.elements() {
-            if !doc.is_rendered(el.id) {
-                continue;
-            }
-            if let Some(key) = el
-                .attr("accesskey")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                by_key
-                    .entry(key.to_ascii_lowercase())
-                    .or_default()
-                    .push(el.id);
-            }
+fn run_accesskeys(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let mut by_key: BTreeMap<String, Vec<NodeId>> = BTreeMap::new();
+    for el in doc.elements() {
+        if !doc.is_rendered(el.id) {
+            continue;
         }
-        for (key, nodes) in by_key {
-            if nodes.len() > 1 {
-                out.push(Violation::with_detail(
-                    &self.meta(),
-                    doc,
-                    nodes[0],
-                    format!("Duplicate accesskey='{key}' shared by multiple elements."),
-                ));
-            }
+        if let Some(key) = el
+            .attr("accesskey")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            by_key
+                .entry(key.to_ascii_lowercase())
+                .or_default()
+                .push(el.id);
+        }
+    }
+    for (key, nodes) in by_key {
+        if nodes.len() > 1 {
+            out.push(Violation::with_detail(
+                &ACCESSKEYS.meta,
+                doc,
+                nodes[0],
+                format!("Duplicate accesskey='{key}' shared by multiple elements."),
+            ));
         }
     }
 }

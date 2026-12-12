@@ -1,6 +1,6 @@
 # clearway
 
-Accessibility engine that runs anywhere Rust or WebAssembly does — WCAG 2.1/2.2, APCA, and ARIA with no browser required.
+Fast, browser-agnostic accessibility engine in pure Rust and WebAssembly. Runs 106 built-in rules for WCAG 2.1/2.2, APCA, and ARIA without a browser.
 
 ## Install
 
@@ -22,7 +22,7 @@ clearway ./index.html --sarif > clearway.sarif
 
 ```toml
 [dependencies]
-clearway = { version = "0.2", default-features = false }
+clearway = { version = "0.3", default-features = false }
 ```
 
 ## Reference

@@ -3,7 +3,7 @@
 //! All functions exchange JSON strings to stay tiny and work identically in
 //! browsers, Chrome extensions, Cloudflare Workers, Node, Bun, and Deno.
 
-use clearway::{AuditOptions, BUILTIN_RULES, Document};
+use clearway::{AuditOptions, Document, RULES, RuleMeta};
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 fn parse_options(options_json: Option<String>) -> Result<AuditOptions, JsValue> {
@@ -38,8 +38,9 @@ pub fn audit_document(doc_json: &str, options_json: Option<String>) -> Result<St
     to_json(&report)
 }
 
-/// Returns metadata for all 113 built-in rules serialized as a JSON array.
+/// Returns metadata for all built-in rules serialized as a JSON array.
 #[wasm_bindgen]
 pub fn builtin_rules() -> Result<String, JsValue> {
-    to_json(&BUILTIN_RULES)
+    let meta: Vec<RuleMeta> = RULES.iter().map(|r| r.meta).collect();
+    to_json(&meta)
 }

@@ -1,5 +1,6 @@
-//! Rule trait, violation model, audit options, and report types.
+//! Rule entry, violation model, audit options, and report types.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -40,15 +41,22 @@ pub struct RuleMeta {
     pub docs_url: &'static str,
 }
 
+/// A registered accessibility rule pairing static metadata with its evaluator.
+#[derive(Debug, Clone, Copy)]
+pub struct RuleEntry {
+    pub meta: RuleMeta,
+    pub run: fn(&Document, &AuditOptions, &mut Vec<Violation>),
+}
+
 /// A single accessibility finding reported against a node in a [`Document`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Violation {
-    pub rule_id: String,
+    pub rule_id: Cow<'static, str>,
     pub impact: Impact,
     pub level: RuleLevel,
-    pub help: String,
+    pub help: Cow<'static, str>,
     pub description: String,
-    pub docs_url: String,
+    pub docs_url: Cow<'static, str>,
     pub selector: String,
     pub html_snippet: String,
     #[serde(skip)]
@@ -69,12 +77,12 @@ impl Violation {
         description: impl Into<String>,
     ) -> Self {
         Self {
-            rule_id: meta.id.to_owned(),
+            rule_id: Cow::Borrowed(meta.id),
             impact: meta.impact,
             level: RuleLevel::Error,
-            help: meta.help.to_owned(),
+            help: Cow::Borrowed(meta.help),
             description: description.into(),
-            docs_url: meta.docs_url.to_owned(),
+            docs_url: Cow::Borrowed(meta.docs_url),
             selector: doc.css_selector(node_id),
             html_snippet: doc.html_snippet(node_id),
             is_incomplete: false,
@@ -89,20 +97,6 @@ impl Violation {
     }
 }
 
-/// Conformance profile controlling how the `label` rule handles
-/// `placeholder`-only form inputs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ConformanceProfile {
-    /// Default profile: flags `placeholder`-only form inputs under the `label` rule.
-    #[default]
-    Standard,
-    /// Accepts `placeholder` as a fallback accessible name on the `label` rule
-    /// per W3C `AccName`.
-    #[serde(alias = "act")]
-    W3cAct,
-}
-
 /// Options controlling which rules run and at what level (`off`, `warn`, `error`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuditOptions {
@@ -115,10 +109,10 @@ pub struct AuditOptions {
     /// When `true`, also run rules with `enabled_by_default == false`.
     #[serde(default)]
     pub include_disabled: bool,
-    /// Conformance profile (`Standard` by default; `W3cAct` accepts `placeholder`
-    /// as a fallback accessible name on the `label` rule).
+    /// When `true`, accept `placeholder` as a fallback accessible name on the
+    /// `label` rule per W3C `AccName`.
     #[serde(default)]
-    pub profile: ConformanceProfile,
+    pub allow_placeholder_label: bool,
 }
 
 impl AuditOptions {
@@ -171,18 +165,4 @@ pub struct AuditReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub incomplete: Vec<Violation>,
     pub summary: AuditSummary,
-}
-
-/// A deterministic accessibility rule evaluated against a [`Document`].
-pub trait Rule: Send + Sync {
-    /// Returns static metadata for this rule.
-    fn meta(&self) -> RuleMeta;
-
-    /// Evaluates the rule against `doc` and appends any findings to `out`.
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>);
-
-    /// Evaluates the rule against `doc` with [`AuditOptions`] (e.g. [`ConformanceProfile`]).
-    fn run_with_options(&self, doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
-        self.run(doc, out);
-    }
 }

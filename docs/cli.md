@@ -12,25 +12,16 @@ Pass a local file path or `-` to read HTML5 (or Document IR JSON when `--ir` is 
 
 | Flag | Description |
 | --- | --- |
-| `--format <FORMAT>` | Output format (`toon`, `json`, `yaml`, `md`, `jsonl`). Defaults to `toon` when piped. |
-| `--json` | Shorthand for `--format json`. Works with `--rules` and `--bench`. |
-| `--markdown` | Shorthand for `--format md`. |
-| `--full-output` | Wrap output in `{ ok, data\|error, meta }` envelope. |
-| `--filter-output <PATHS>` | Project output fields using comma-separated dot-paths and array slices. |
-| `--token-count` | Print estimated token count instead of payload. |
-| `--token-limit <N>` | Maximum estimated tokens to emit. |
-| `--token-offset <N>` | Starting token offset for paginated output. |
+| `--format <FORMAT>` | Output format (`toon` or `json`). Defaults to `toon` when piped. |
+| `--json` | Shorthand for `--format json`. Works with `--rules`. |
 | `--llms` | Print compact Markdown command table and exit. |
-| `--llms-full` | Print full Markdown manifest with argument, option, and env tables and exit. |
 | `--schema` | Print JSON Schema for the active command and exit. |
-| `--llms-format <FORMAT>` | Output format for `--llms`, `--llms-full`, or `--schema`. |
 | `--sarif` | Emit SARIF 2.1.0 JSON for GitHub Code Scanning and PR annotations. |
 | `--ir` | Parse input as a serialized browser Document IR JSON snapshot instead of raw HTML5. |
 | `--tags <LIST>` | Comma-separated list of tags to run (e.g. `wcag2a,wcag2aa`, `wcag21aa`, `wcag22aa`, `ACT`, `best-practice`, `clearway`). |
-| `--profile <standard\|act>` | Conformance profile: `standard` (default) flags `placeholder`-only form inputs under `label`; `act` (also accepts `w3c-act`) accepts `placeholder` as a fallback accessible name on `label` per W3C AccName. |
-| `--all-rules` | Include rules disabled by default (`wcag2aaa`, experimental, obsolete, and opt-in extended rules). |
-| `--rules` | List all 113 built-in rules with WCAG references, impact levels, default states, and tags, then exit. |
-| `--bench <N>` | Run `<N>` audit iterations (after 1 warmup run) and print `us/audit` and `audits/sec`. |
+| `--allow-placeholder-label` | Accept `placeholder` as a fallback accessible name on the `label` rule per W3C AccName. |
+| `--all-rules` | Include rules disabled by default (`wcag2aaa`, experimental, and opt-in extended rules). |
+| `--rules` | List all 106 built-in rules with WCAG references, impact levels, default states, and tags, then exit. |
 | `-h`, `--help` | Print usage information and exit. |
 | `-V`, `--version` | Print version and exit. |
 
@@ -50,23 +41,20 @@ clearway snapshot.json --ir --json
 clearway dist/index.html --tags wcag2a,wcag2aa,wcag21a,wcag21aa
 
 # Accept placeholder as a fallback accessible name on `label` (W3C AccName)
-clearway dist/index.html --profile act
+clearway dist/index.html --allow-placeholder-label
 
 # Include opt-in and AAA rules
 clearway dist/index.html --all-rules
 
 # Inspect available rules as JSON
 clearway --rules --json
-
-# Microbenchmark HTML5 parse + full audit loop
-clearway dist/index.html --bench 1000
 ```
 
 ## Exit Codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Audit completed with zero `violations` (warnings and `incomplete` items do not fail the run), or `--rules` / `--bench` / `--help` succeeded. |
+| `0` | Audit completed with zero `violations` (warnings and `incomplete` items do not fail the run), or `--rules` / `--help` succeeded. |
 | `1` | One or more `violations` were found. Full text, `--json`, or `--sarif` output is still written to stdout. |
 | `2` | Invalid CLI arguments, unreadable input file, invalid IR JSON, or serialization error. |
 

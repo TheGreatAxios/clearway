@@ -1,11 +1,11 @@
 //! Zero-dependency SARIF 2.1.0 serializer for GitHub Code Scanning and PR annotations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
 use crate::rule::{AuditReport, RuleLevel, Violation};
-use crate::rules::BUILTIN_RULES;
+use crate::rules::RULES;
 
 fn build_result(v: &Violation, level: &str, target_uri: &str) -> Value {
     json!({
@@ -36,15 +36,14 @@ fn build_result(v: &Violation, level: &str, target_uri: &str) -> Value {
 
 /// Serializes an [`AuditReport`] to pretty-printed SARIF 2.1.0 JSON.
 pub fn to_sarif_json(report: &AuditReport, target_uri: &str) -> Result<String, serde_json::Error> {
+    let tags_by_id: HashMap<&str, &[&str]> =
+        RULES.iter().map(|r| (r.meta.id, r.meta.tags)).collect();
     let mut seen_rules = BTreeSet::new();
     let mut rules = Vec::new();
 
     for v in report.violations.iter().chain(&report.incomplete) {
-        if seen_rules.insert(v.rule_id.as_str()) {
-            let tags: &[&str] = BUILTIN_RULES
-                .iter()
-                .find(|meta| meta.id == v.rule_id)
-                .map_or(&[], |meta| meta.tags);
+        if seen_rules.insert(v.rule_id.as_ref()) {
+            let tags: &[&str] = tags_by_id.get(v.rule_id.as_ref()).copied().unwrap_or(&[]);
             rules.push(json!({
                 "id": v.rule_id,
                 "shortDescription": {

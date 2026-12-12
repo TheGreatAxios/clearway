@@ -251,22 +251,6 @@ fn table_rules_pass_and_fail() {
 
 #[test]
 fn frame_focus_and_media_runtime_rules_pass_and_fail() {
-    // 18. css-orientation-lock (disabled by default)
-    let mut orient_doc = parse_html(&page("<p>Hello</p>"));
-    assert_eq!(
-        doc_violations(&orient_doc, "css-orientation-lock", true).len(),
-        0
-    );
-    orient_doc.css_orientation_locked = true;
-    assert_eq!(
-        doc_violations(&orient_doc, "css-orientation-lock", false).len(),
-        0
-    );
-    assert_eq!(
-        doc_violations(&orient_doc, "css-orientation-lock", true).len(),
-        1
-    );
-
     // 19. focus-order-semantics (disabled by default)
     let focus_html = page(
         "<div tabindex=\"0\">Generic focusable</div>
@@ -297,40 +281,16 @@ fn frame_focus_and_media_runtime_rules_pass_and_fail() {
         1
     );
 
-    // 21. frame-tested (needs_review -> incomplete by default)
-    let mut tested_doc = parse_html(&page(
-        "<iframe id=\"u1\" title=\"Untested\"></iframe>
-         <iframe id=\"t1\" title=\"Tested\"></iframe>
-         <iframe id=\"n1\" title=\"Unknown\"></iframe>",
-    ));
-    for node in &mut tested_doc.nodes {
-        match node.id_attr() {
-            Some("u1") => node.frame_tested = Some(false),
-            Some("t1") => node.frame_tested = Some(true),
-            _ => {}
-        }
-    }
-    assert_eq!(doc_violations(&tested_doc, "frame-tested", false).len(), 0);
-    assert_eq!(doc_incomplete(&tested_doc, "frame-tested", false).len(), 1);
-
     // 24. no-autoplay-audio (needs_review -> incomplete by default, #t=start,end <= 3s passes)
-    let mut media_doc = parse_html(&page(
-        "<audio id=\"a-long\" autoplay src=\"a.mp3\"></audio>
+    let media_doc = parse_html(&page(
+        "<audio id=\"a-unknown\" autoplay src=\"a.mp3\"></audio>
          <video id=\"v-unknown\" autoplay src=\"v.mp4\"></video>
-         <audio id=\"a-short\" autoplay src=\"s.mp3\"></audio>
          <audio id=\"a-frag-short\" autoplay src=\"clip.mp3#t=10,12.5\"></audio>
          <audio id=\"a-frag-long\" autoplay src=\"clip.mp3#t=10,15\"></audio>
          <audio id=\"a-src-frag-short\" autoplay><source src=\"clip.mp3#t=00:00:01,00:00:03.5\"></audio>
          <audio id=\"a-muted\" autoplay muted src=\"m.mp3\"></audio>
          <video id=\"v-ctrl\" autoplay controls src=\"c.mp4\"></video>",
     ));
-    for node in &mut media_doc.nodes {
-        match node.id_attr() {
-            Some("a-long") => node.media_duration_secs = Some(10.0),
-            Some("a-short") => node.media_duration_secs = Some(2.5),
-            _ => {}
-        }
-    }
     assert_eq!(
         doc_violations(&media_doc, "no-autoplay-audio", false).len(),
         0
@@ -441,26 +401,6 @@ fn computed_style_and_layout_rules_pass_and_fail() {
         doc_violations(&contrast_doc, "color-contrast-enhanced", true).len(),
         1
     );
-
-    // 22. hidden-content (disabled by default)
-    let mut hidden_doc = parse_html(&page(
-        "<div id=\"h1\"><p>Hidden secret</p></div>
-         <div id=\"h2\">   </div>
-         <div id=\"v1\">Visible</div>",
-    ));
-    for node in &mut hidden_doc.nodes {
-        if matches!(node.id_attr(), Some("h1" | "h2")) {
-            node.computed = Some(ComputedStyle {
-                display: Some("none".to_owned()),
-                ..ComputedStyle::default()
-            });
-        }
-    }
-    assert_eq!(
-        doc_violations(&hidden_doc, "hidden-content", false).len(),
-        0
-    );
-    assert_eq!(doc_violations(&hidden_doc, "hidden-content", true).len(), 1);
 
     // 23. link-in-text-block
     let mut link_doc = parse_html(&page(

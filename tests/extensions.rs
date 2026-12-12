@@ -163,47 +163,6 @@ fn accessible_authentication_pass_and_fail() {
 }
 
 #[test]
-fn focus_outline_none_pass_and_fail() {
-    let bad = "<!doctype html><html lang=\"en\"><head><title>T</title><style>a:focus { outline: none; }</style></head><body><a href=\"/\">Home</a></body></html>";
-    let good_replacement = "<!doctype html><html lang=\"en\"><head><title>T</title><style>a:focus { outline: 0; box-shadow: 0 0 0 2px blue; }</style></head><body><a href=\"/\">Home</a></body></html>";
-    let good_focus_visible = "<!doctype html><html lang=\"en\"><head><title>T</title><style>a:focus-visible { outline: none; }</style></head><body><a href=\"/\">Home</a></body></html>";
-    let good_not_focus_visible = "<!doctype html><html lang=\"en\"><head><title>T</title><style>a:focus:not(:focus-visible) { outline: none; }</style></head><body><a href=\"/\">Home</a></body></html>";
-
-    // Default run routes static heuristic focus-outline-none hits to incomplete (`needs_review`).
-    let default_report = audit_html(bad, &AuditOptions::default());
-    assert_eq!(
-        default_report
-            .violations
-            .iter()
-            .filter(|v| v.rule_id == "focus-outline-none")
-            .count(),
-        0
-    );
-    assert_eq!(
-        default_report
-            .incomplete
-            .iter()
-            .filter(|v| v.rule_id == "focus-outline-none")
-            .count(),
-        1
-    );
-    // Explicit Error override still promotes it to a hard violation.
-    assert_eq!(html_rule_violations(bad, "focus-outline-none"), 1);
-    assert_eq!(
-        html_rule_violations(good_replacement, "focus-outline-none"),
-        0
-    );
-    assert_eq!(
-        html_rule_violations(good_focus_visible, "focus-outline-none"),
-        0
-    );
-    assert_eq!(
-        html_rule_violations(good_not_focus_visible, "focus-outline-none"),
-        0
-    );
-}
-
-#[test]
 fn popover_target_valid_pass_and_fail() {
     let missing_target = "<!doctype html><html lang=\"en\"><head><title>T</title></head><body><button popovertarget=\"menu\">Open</button></body></html>";
     let missing_attr = "<!doctype html><html lang=\"en\"><head><title>T</title></head><body><button popovertarget=\"menu\">Open</button><div id=\"menu\">Hi</div></body></html>";
@@ -280,35 +239,6 @@ fn text_clipping_overflow_pass_and_fail() {
         },
     );
     assert_eq!(rule_violations(&good, "text-clipping-overflow"), 0);
-}
-
-#[test]
-fn reading_order_reverse_pass_and_fail() {
-    let mut bad = parse_html(
-        "<!doctype html><html lang=\"en\"><head><title>T</title></head><body><div><button>First</button><button>Second</button></div></body></html>",
-    );
-    set_computed_for_tag(
-        &mut bad,
-        "div",
-        ComputedStyle {
-            flex_direction: Some("row-reverse".to_owned()),
-            ..ComputedStyle::default()
-        },
-    );
-    assert_eq!(rule_violations(&bad, "reading-order-reverse"), 1);
-
-    let mut good_single = parse_html(
-        "<!doctype html><html lang=\"en\"><head><title>T</title></head><body><div><button>Only one</button></div></body></html>",
-    );
-    set_computed_for_tag(
-        &mut good_single,
-        "div",
-        ComputedStyle {
-            flex_direction: Some("row-reverse".to_owned()),
-            ..ComputedStyle::default()
-        },
-    );
-    assert_eq!(rule_violations(&good_single, "reading-order-reverse"), 0);
 }
 
 #[test]
@@ -422,13 +352,6 @@ fn apca_contrast_routes_bg_image_shadow_and_mixed_gradient_to_incomplete() {
             "apca-contrast should route {label} to incomplete"
         );
     }
-
-    let focus_rule = clearway::BUILTIN_RULES
-        .iter()
-        .find(|r| r.id == "focus-outline-none")
-        .expect("focus-outline-none rule metadata should exist");
-    assert!(focus_rule.tags.contains(&"wcag2aa"));
-    assert!(!focus_rule.tags.contains(&"wcag2a"));
 }
 
 #[test]

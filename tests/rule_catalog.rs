@@ -2,8 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use clearway::BUILTIN_RULES;
-use clearway::rules::builtin_rules;
+use clearway::RULES;
 
 const KNOWN_PACK_TAGS: &[&str] = &[
     "wcag2a",
@@ -27,33 +26,27 @@ const ALLOWED_DOCS_PREFIXES: &[&str] = &[
 ];
 
 #[test]
-fn builtin_rule_catalog_has_113_unique_consistent_rules() {
+fn builtin_rule_catalog_has_106_unique_consistent_rules() {
     assert_eq!(
-        BUILTIN_RULES.len(),
-        113,
-        "expected 113 built-in rules (105 core + 8 clearway extensions)"
+        RULES.len(),
+        106,
+        "expected 106 built-in rules (100 core + 6 clearway extensions)"
     );
 
-    let meta_ids: BTreeSet<&str> = BUILTIN_RULES.iter().map(|r| r.id).collect();
-    let impl_ids: BTreeSet<&str> = builtin_rules().iter().map(|r| r.meta().id).collect();
-
+    let meta_ids: BTreeSet<&str> = RULES.iter().map(|r| r.meta.id).collect();
     assert_eq!(
-        BUILTIN_RULES.len(),
+        RULES.len(),
         meta_ids.len(),
-        "BUILTIN_RULES contains duplicate rule IDs"
-    );
-    assert_eq!(
-        meta_ids, impl_ids,
-        "BUILTIN_RULES and builtin_rules() must contain the exact same rule IDs"
+        "RULES contains duplicate rule IDs"
     );
 
-    let extension_count = BUILTIN_RULES
+    let extension_count = RULES
         .iter()
-        .filter(|r| r.tags.contains(&"clearway"))
+        .filter(|r| r.meta.tags.contains(&"clearway"))
         .count();
     assert_eq!(
-        extension_count, 8,
-        "expected 8 modular clearway extension rules"
+        extension_count, 6,
+        "expected 6 modular clearway extension rules"
     );
 }
 
@@ -61,7 +54,8 @@ fn builtin_rule_catalog_has_113_unique_consistent_rules() {
 fn builtin_rules_have_valid_metadata_docs_and_pack_tags() {
     let known_packs: BTreeSet<&str> = KNOWN_PACK_TAGS.iter().copied().collect();
 
-    for rule in BUILTIN_RULES {
+    for entry in RULES {
+        let rule = &entry.meta;
         assert!(!rule.id.trim().is_empty(), "rule ID must not be empty");
         assert!(
             !rule.help.trim().is_empty(),

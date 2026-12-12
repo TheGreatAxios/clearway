@@ -1,26 +1,26 @@
 //! Computed-layout, style, and runtime rules: `color-contrast`,
-//! `color-contrast-enhanced`, `css-orientation-lock`, `focus-order-semantics`,
-//! `frame-focusable-content`, `frame-tested`, `hidden-content`,
-//! `link-in-text-block`, `no-autoplay-audio`, `p-as-heading`,
-//! `scrollable-region-focusable`, and `target-size`.
+//! `color-contrast-enhanced`, `focus-order-semantics`,
+//! `frame-focusable-content`, `link-in-text-block`, `no-autoplay-audio`,
+//! `p-as-heading`, `scrollable-region-focusable`, and `target-size`.
 //!
 //! These rules are browser-agnostic: they operate on optional [`ComputedStyle`],
-//! [`Rect`], frame, and media snapshots attached to IR nodes. When those fields
-//! are absent (e.g. raw static HTML), computed-style rules cleanly treat those
+//! [`Rect`], and frame snapshots attached to IR nodes. When those fields are
+//! absent (e.g. raw static HTML), computed-style rules cleanly treat those
 //! nodes as inapplicable.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::accname::collect_raw_text;
 use crate::aria::{
-    effective_role, is_interactive_control, is_natively_focusable, is_sequentially_focusable,
+    effective_role, is_inert, is_interactive_control, is_natively_focusable,
+    is_sequentially_focusable,
 };
 use crate::contrast::{
-    aa_threshold, aaa_threshold, composite_over, contrast_ratio, effective_background,
-    effective_foreground,
+    aa_threshold, aaa_threshold, apca_lc, composite_over, contrast_ratio, effective_background,
+    effective_foreground, is_large_text,
 };
 use crate::ir::{ComputedStyle, Document, Node, NodeId, Rect, Rgba, normalize_whitespace};
-use crate::rule::{Impact, Rule, RuleMeta, Violation};
+use crate::rule::{AuditOptions, Impact, RuleEntry, RuleMeta, Violation};
 
 /// WCAG 2.2 SC 2.5.8 AA minimum interactive target dimension in CSS pixels.
 pub const MIN_TARGET_SIZE_PX: f32 = 24.0;
@@ -31,43 +31,20 @@ const LINK_IN_TEXT_MIN_CONTRAST: f64 = 3.0;
 /// WCAG 2.1 SC 1.4.2 maximum allowed autoplay audio duration in seconds without controls.
 const MAX_AUTOPLAY_SECS: f32 = 3.0;
 
-pub struct ColorContrast;
-pub struct ColorContrastEnhanced;
-pub struct CssOrientationLock;
-pub struct FocusOrderSemantics;
-pub struct FrameFocusableContent;
-pub struct FrameTested;
-pub struct HiddenContent;
-pub struct LinkInTextBlock;
-pub struct NoAutoplayAudio;
-pub struct PAsHeading;
-pub struct ScrollableRegionFocusable;
-pub struct TargetSize;
-
-impl ColorContrast {
-    pub const META: RuleMeta = RuleMeta {
+pub const COLOR_CONTRAST: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "color-contrast",
         impact: Impact::Serious,
         wcag: "1.4.3 (AA)",
-        tags: &[
-            "cat.color",
-            "wcag2aa",
-            "wcag143",
-            "TTv5",
-            "TT13.c",
-            "EN-301-549",
-            "EN-9.1.4.3",
-            "ACT",
-            "RGAAv4",
-            "RGAA-3.2.1",
-        ],
+        tags: &["cat.color", "wcag2aa", "wcag143", "ACT"],
         enabled_by_default: true,
         needs_review: false,
         help: "Elements must meet minimum WCAG 2.1 AA color contrast ratio thresholds",
         description: "Text must have at least 4.5:1 contrast against its background (3.0:1 for large text >= 24px or >= 18.66px bold).",
         docs_url: "https://www.w3.org/WAI/WCAG21/Understanding/contrast-minimum.html",
-    };
-}
+    },
+    run: run_color_contrast,
+};
 
 fn is_aria_disabled_true(node: &Node) -> bool {
     node.attr("aria-disabled")
@@ -75,22 +52,10 @@ fn is_aria_disabled_true(node: &Node) -> bool {
 }
 
 pub(crate) fn is_node_or_ancestor_disabled(doc: &Document, id: NodeId) -> bool {
-    let mut current = Some(id);
-    let mut depth = 0usize;
-    while let Some(nid) = current {
-        if depth > doc.nodes.len() {
-            break;
-        }
-        depth += 1;
-        let Some(node) = doc.node(nid) else {
-            break;
-        };
-        if node.has_attr("disabled") || is_aria_disabled_true(node) {
-            return true;
-        }
-        current = node.parent;
-    }
-    false
+    std::iter::once(id).chain(doc.ancestors(id)).any(|nid| {
+        doc.node(nid)
+            .is_some_and(|node| node.has_attr("disabled") || is_aria_disabled_true(node))
+    })
 }
 
 fn find_first_labelable_descendant(doc: &Document, id: NodeId) -> Option<NodeId> {
@@ -144,29 +109,17 @@ fn is_label_for_disabled_control(doc: &Document, label_node: &Node) -> bool {
 }
 
 fn is_only_labelling_disabled_controls(doc: &Document, id: NodeId) -> bool {
-    let mut current = Some(id);
-    let mut depth = 0usize;
-    while let Some(cand_id) = current {
-        if depth > doc.nodes.len() {
-            break;
-        }
-        depth += 1;
-        let Some(node) = doc.node(cand_id) else {
-            break;
-        };
-        if let Some(el_id) = node.id_attr() {
-            let referrers = doc.aria_labelledby_referrers(el_id);
-            if !referrers.is_empty()
-                && referrers
-                    .iter()
-                    .all(|&ref_id| is_node_or_ancestor_disabled(doc, ref_id))
-            {
-                return true;
-            }
-        }
-        current = node.parent;
-    }
-    false
+    std::iter::once(id).chain(doc.ancestors(id)).any(|cand_id| {
+        doc.node(cand_id)
+            .and_then(Node::id_attr)
+            .is_some_and(|el_id| {
+                let referrers = doc.aria_labelledby_referrers(el_id);
+                !referrers.is_empty()
+                    && referrers
+                        .iter()
+                        .all(|&ref_id| is_node_or_ancestor_disabled(doc, ref_id))
+            })
+    })
 }
 
 /// WCAG 1.4.3 / 1.4.6 inactive user interface component exemption.
@@ -174,22 +127,11 @@ pub(crate) fn is_inactive_ui_control_or_label(doc: &Document, id: NodeId) -> boo
     if is_node_or_ancestor_disabled(doc, id) {
         return true;
     }
-    let mut current = Some(id);
-    let mut depth = 0usize;
-    while let Some(nid) = current {
-        if depth > doc.nodes.len() {
-            break;
-        }
-        depth += 1;
-        let Some(node) = doc.node(nid) else {
-            break;
-        };
-        if is_label_for_disabled_control(doc, node) {
-            return true;
-        }
-        current = node.parent;
-    }
-    is_only_labelling_disabled_controls(doc, id)
+    let inside_disabled_label = std::iter::once(id).chain(doc.ancestors(id)).any(|nid| {
+        doc.node(nid)
+            .is_some_and(|node| is_label_for_disabled_control(doc, node))
+    });
+    inside_disabled_label || is_only_labelling_disabled_controls(doc, id)
 }
 
 fn is_color_emoji_char(c: char) -> bool {
@@ -352,12 +294,123 @@ pub(crate) fn is_visually_hidden(doc: &Document, id: NodeId) -> bool {
     false
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ContrastMetric {
+    WcagAa,
+    WcagAaa,
+    Apca,
+}
+
+impl ContrastMetric {
+    fn threshold(self, font_size_px: Option<f32>, font_weight: Option<u16>) -> f64 {
+        match self {
+            Self::WcagAa => aa_threshold(font_size_px, font_weight),
+            Self::WcagAaa => aaa_threshold(font_size_px, font_weight),
+            Self::Apca => {
+                if is_large_text(font_size_px.unwrap_or(16.0), font_weight.unwrap_or(400)) {
+                    45.0
+                } else {
+                    60.0
+                }
+            }
+        }
+    }
+
+    fn score(self, fg: Rgba, bg: Rgba) -> (f64, f64) {
+        match self {
+            Self::WcagAa | Self::WcagAaa => {
+                let ratio = contrast_ratio(fg, bg);
+                (ratio, ratio)
+            }
+            Self::Apca => {
+                let lc = apca_lc(fg, bg);
+                (lc.abs(), lc)
+            }
+        }
+    }
+
+    fn fails(self, mag: f64, threshold: f64) -> bool {
+        match self {
+            Self::WcagAa | Self::WcagAaa => mag + 0.005 < threshold,
+            Self::Apca => mag < threshold,
+        }
+    }
+
+    fn format_gradient_all_fail(
+        self,
+        min_v: f64,
+        max_v: f64,
+        threshold: f64,
+        review: bool,
+    ) -> String {
+        let suffix = if review {
+            "; requires visual review."
+        } else {
+            "."
+        };
+        match self {
+            Self::WcagAa => format!(
+                "Contrast across all CSS gradient stops ({min_v:.2}:1-{max_v:.2}:1) is below WCAG AA minimum {threshold:.1}:1{suffix}"
+            ),
+            Self::WcagAaa => format!(
+                "Contrast across all CSS gradient stops ({min_v:.2}:1-{max_v:.2}:1) is below WCAG AAA minimum {threshold:.1}:1{suffix}"
+            ),
+            Self::Apca => format!(
+                "APCA contrast across all CSS gradient stops (|Lc| {min_v:.1}-{max_v:.1}) is below minimum {threshold:.0}{suffix}"
+            ),
+        }
+    }
+
+    fn format_gradient_mixed(self, min_v: f64, max_v: f64, threshold: f64) -> String {
+        match self {
+            Self::WcagAa => format!(
+                "Contrast across CSS gradient stops ranges from {min_v:.2}:1 to {max_v:.2}:1 (WCAG AA minimum {threshold:.1}:1); requires visual review."
+            ),
+            Self::WcagAaa => format!(
+                "Contrast across CSS gradient stops ranges from {min_v:.2}:1 to {max_v:.2}:1 (WCAG AAA minimum {threshold:.1}:1); requires visual review."
+            ),
+            Self::Apca => format!(
+                "APCA contrast across CSS gradient stops ranges from |Lc| {min_v:.1} to {max_v:.1} (minimum {threshold:.0}); requires visual review."
+            ),
+        }
+    }
+
+    fn format_solid_fail(
+        self,
+        mag: f64,
+        signed: f64,
+        threshold: f64,
+        fg: Rgba,
+        bg: Rgba,
+        reason: Option<&str>,
+    ) -> String {
+        let colors = format!(
+            "(fg rgb({},{},{}), bg rgb({},{},{}))",
+            fg.r, fg.g, fg.b, bg.r, bg.g, bg.b
+        );
+        let tail = match reason {
+            Some(r) => format!("; {r}, requires visual review."),
+            None => ".".to_owned(),
+        };
+        match self {
+            Self::WcagAa => format!(
+                "Contrast ratio {mag:.2}:1 is below WCAG AA minimum {threshold:.1}:1 {colors}{tail}"
+            ),
+            Self::WcagAaa => format!(
+                "Contrast ratio {mag:.2}:1 is below WCAG AAA minimum {threshold:.1}:1 {colors}{tail}"
+            ),
+            Self::Apca => format!(
+                "APCA contrast |Lc| = {mag:.1} (Lc {signed:.1}) is below minimum {threshold:.0} {colors}{tail}"
+            ),
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)]
-fn evaluate_contrast(
+pub(crate) fn evaluate_contrast(
     meta: &RuleMeta,
     doc: &Document,
-    level_label: &str,
-    threshold_fn: fn(Option<f32>, Option<u16>) -> f64,
+    metric: ContrastMetric,
     out: &mut Vec<Violation>,
 ) {
     for el in doc.elements() {
@@ -377,13 +430,13 @@ fn evaluate_contrast(
             continue;
         }
         let bg = effective_background(doc, el.id);
-        let threshold = threshold_fn(computed.font_size_px, computed.font_weight);
+        let threshold = metric.threshold(computed.font_size_px, computed.font_weight);
 
         if let Some(stops) = effective_gradient_stops(doc, el.id) {
             let mut all_pass = true;
             let mut all_fail = true;
-            let mut min_ratio = f64::INFINITY;
-            let mut max_ratio = 0.0_f64;
+            let mut min_v = f64::INFINITY;
+            let mut max_v = 0.0_f64;
             let mut evaluated = 0usize;
 
             for stop in stops {
@@ -391,11 +444,11 @@ fn evaluate_contrast(
                 let Some(foreground) = effective_foreground(doc, el.id, backdrop) else {
                     continue;
                 };
-                let ratio = contrast_ratio(foreground, backdrop);
+                let (mag, _) = metric.score(foreground, backdrop);
                 evaluated += 1;
-                min_ratio = min_ratio.min(ratio);
-                max_ratio = max_ratio.max(ratio);
-                if ratio + 0.005 < threshold {
+                min_v = min_v.min(mag);
+                max_v = max_v.max(mag);
+                if metric.fails(mag, threshold) {
                     all_pass = false;
                 } else {
                     all_fail = false;
@@ -407,40 +460,17 @@ fn evaluate_contrast(
                     continue;
                 }
                 if all_fail {
-                    let bg_image = has_effective_background_image(doc, el.id);
-                    let v = if computed.has_text_shadow || bg_image {
-                        Violation::with_detail(
-                            meta,
-                            doc,
-                            el.id,
-                            format!(
-                                "Contrast across all CSS gradient stops ({min_ratio:.2}:1-{max_ratio:.2}:1) is below {level_label} minimum {threshold:.1}:1; requires visual review."
-                            ),
-                        )
-                        .into_incomplete()
-                    } else {
-                        Violation::with_detail(
-                            meta,
-                            doc,
-                            el.id,
-                            format!(
-                                "Contrast across all CSS gradient stops ({min_ratio:.2}:1-{max_ratio:.2}:1) is below {level_label} minimum {threshold:.1}:1."
-                            ),
-                        )
-                    };
+                    let review =
+                        computed.has_text_shadow || has_effective_background_image(doc, el.id);
+                    let detail = metric.format_gradient_all_fail(min_v, max_v, threshold, review);
+                    let mut v = Violation::with_detail(meta, doc, el.id, detail);
+                    if review {
+                        v = v.into_incomplete();
+                    }
                     out.push(v);
                 } else {
-                    out.push(
-                        Violation::with_detail(
-                            meta,
-                            doc,
-                            el.id,
-                            format!(
-                                "Contrast across CSS gradient stops ranges from {min_ratio:.2}:1 to {max_ratio:.2}:1 ({level_label} minimum {threshold:.1}:1); requires visual review."
-                            ),
-                        )
-                        .into_incomplete(),
-                    );
+                    let detail = metric.format_gradient_mixed(min_v, max_v, threshold);
+                    out.push(Violation::with_detail(meta, doc, el.id, detail).into_incomplete());
                 }
                 continue;
             }
@@ -449,56 +479,33 @@ fn evaluate_contrast(
         let Some(fg) = effective_foreground(doc, el.id, bg) else {
             continue;
         };
-        let ratio = contrast_ratio(fg, bg);
-        if ratio + 0.005 < threshold {
+        let (mag, signed) = metric.score(fg, bg);
+        if metric.fails(mag, threshold) {
             let bg_image = has_effective_background_image(doc, el.id);
-            let equal_ratio = ratio <= 1.005;
-            let v = if computed.has_text_shadow || bg_image || equal_ratio {
-                let reason = match (computed.has_text_shadow, bg_image, equal_ratio) {
-                    (true, true, _) => "text-shadow and background-image present",
-                    (true, false, _) => "text-shadow present",
-                    (false, true, _) => "background-image present",
-                    (false, false, true) => "foreground and background colors are equal (1:1)",
-                    (false, false, false) => unreachable!(),
-                };
-                Violation::with_detail(
-                    meta,
-                    doc,
-                    el.id,
-                    format!(
-                        "Contrast ratio {ratio:.2}:1 is below {level_label} minimum {threshold:.1}:1 (fg rgb({},{},{}), bg rgb({},{},{})); {reason}, requires visual review.",
-                        fg.r, fg.g, fg.b, bg.r, bg.g, bg.b
-                    ),
-                )
-                .into_incomplete()
-            } else {
-                Violation::with_detail(
-                    meta,
-                    doc,
-                    el.id,
-                    format!(
-                        "Contrast ratio {ratio:.2}:1 is below {level_label} minimum {threshold:.1}:1 (fg rgb({},{},{}), bg rgb({},{},{})).",
-                        fg.r, fg.g, fg.b, bg.r, bg.g, bg.b
-                    ),
-                )
+            let equal_ratio = !matches!(metric, ContrastMetric::Apca) && mag <= 1.005;
+            let reason = match (computed.has_text_shadow, bg_image, equal_ratio) {
+                (true, true, _) => Some("text-shadow and background-image present"),
+                (true, false, _) => Some("text-shadow present"),
+                (false, true, _) => Some("background-image present"),
+                (false, false, true) => Some("foreground and background colors are equal (1:1)"),
+                (false, false, false) => None,
             };
+            let detail = metric.format_solid_fail(mag, signed, threshold, fg, bg, reason);
+            let mut v = Violation::with_detail(meta, doc, el.id, detail);
+            if reason.is_some() {
+                v = v.into_incomplete();
+            }
             out.push(v);
         }
     }
 }
 
-impl Rule for ColorContrast {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        evaluate_contrast(&self.meta(), doc, "WCAG AA", aa_threshold, out);
-    }
+fn run_color_contrast(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    evaluate_contrast(&COLOR_CONTRAST.meta, doc, ContrastMetric::WcagAa, out);
 }
 
-impl ColorContrastEnhanced {
-    pub const META: RuleMeta = RuleMeta {
+pub const COLOR_CONTRAST_ENHANCED: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "color-contrast-enhanced",
         impact: Impact::Serious,
         wcag: "1.4.6 (AAA)",
@@ -508,57 +515,17 @@ impl ColorContrastEnhanced {
         help: "Elements must meet enhanced color contrast ratio thresholds",
         description: "Text must have at least 7.0:1 contrast against its background (4.5:1 for large text >= 24px or >= 18.66px bold).",
         docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/contrast-enhanced.html",
-    };
-}
+    },
+    run: run_color_contrast_enhanced,
+};
 
-impl Rule for ColorContrastEnhanced {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        evaluate_contrast(&self.meta(), doc, "WCAG AAA", aaa_threshold, out);
-    }
-}
-
-impl CssOrientationLock {
-    pub const META: RuleMeta = RuleMeta {
-        id: "css-orientation-lock",
-        impact: Impact::Serious,
-        wcag: "1.3.4 (AA)",
-        tags: &[
-            "cat.structure",
-            "wcag134",
-            "wcag21aa",
-            "EN-301-549",
-            "EN-9.1.3.4",
-            "RGAAv4",
-            "RGAA-13.9.1",
-            "experimental",
-        ],
-        enabled_by_default: false,
-        needs_review: false,
-        help: "CSS Media queries must not lock display orientation",
-        description: "Ensure content is not locked to a specific display orientation via CSS.",
-        docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/orientation.html",
-    };
-}
-
-impl Rule for CssOrientationLock {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        if !doc.css_orientation_locked {
-            return;
-        }
-        let target_id = doc
-            .elements()
-            .find(|n| n.tag == "html")
-            .map_or(doc.root, |n| n.id);
-        out.push(Violation::from_node(&self.meta(), doc, target_id));
-    }
+fn run_color_contrast_enhanced(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    evaluate_contrast(
+        &COLOR_CONTRAST_ENHANCED.meta,
+        doc,
+        ContrastMetric::WcagAaa,
+        out,
+    );
 }
 
 fn is_semantic_focus_role(role: &str) -> bool {
@@ -609,254 +576,119 @@ fn is_semantic_focus_role(role: &str) -> bool {
     )
 }
 
-impl FocusOrderSemantics {
-    pub const META: RuleMeta = RuleMeta {
+pub const FOCUS_ORDER_SEMANTICS: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "focus-order-semantics",
         impact: Impact::Minor,
         wcag: "2.4.3 (Best Practice)",
-        tags: &[
-            "cat.keyboard",
-            "best-practice",
-            "RGAAv4",
-            "RGAA-12.8.1",
-            "experimental",
-        ],
+        tags: &["cat.keyboard", "best-practice", "experimental"],
         enabled_by_default: false,
         needs_review: false,
         help: "Elements in the focus order should have an appropriate role",
         description: "Ensure elements made focusable with tabindex have an interactive or semantic ARIA role.",
         docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/focus-order.html",
-    };
-}
+    },
+    run: run_focus_order_semantics,
+};
 
-impl Rule for FocusOrderSemantics {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if !doc.is_in_accessibility_tree(el.id) || is_natively_focusable(el) {
-                continue;
-            }
-            let added_to_tab_order = el
-                .attr("tabindex")
-                .and_then(|v| v.trim().parse::<i32>().ok())
-                .is_some_and(|v| v >= 0);
-            if !added_to_tab_order {
-                continue;
-            }
-            let has_appropriate_role = effective_role(doc, el).is_some_and(is_semantic_focus_role);
-            if !has_appropriate_role {
-                out.push(Violation::with_detail(
-                    &self.meta(),
-                    doc,
-                    el.id,
-                    format!(
-                        "Focusable <{}> with tabindex lacks an interactive or semantic ARIA role.",
-                        el.tag
-                    ),
-                ));
-            }
+fn run_focus_order_semantics(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if !doc.is_in_accessibility_tree(el.id) || is_natively_focusable(el) {
+            continue;
+        }
+        let added_to_tab_order = el
+            .attr("tabindex")
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .is_some_and(|v| v >= 0);
+        if !added_to_tab_order {
+            continue;
+        }
+        let has_appropriate_role = effective_role(doc, el).is_some_and(is_semantic_focus_role);
+        if !has_appropriate_role {
+            out.push(Violation::with_detail(
+                &FOCUS_ORDER_SEMANTICS.meta,
+                doc,
+                el.id,
+                format!(
+                    "Focusable <{}> with tabindex lacks an interactive or semantic ARIA role.",
+                    el.tag
+                ),
+            ));
         }
     }
 }
 
-impl FrameFocusableContent {
-    pub const META: RuleMeta = RuleMeta {
+pub const FRAME_FOCUSABLE_CONTENT: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "frame-focusable-content",
         impact: Impact::Serious,
         wcag: "2.1.1 (A)",
-        tags: &[
-            "cat.keyboard",
-            "wcag2a",
-            "wcag211",
-            "TTv5",
-            "TT4.a",
-            "EN-301-549",
-            "EN-9.2.1.1",
-            "RGAAv4",
-            "RGAA-7.3.2",
-        ],
+        tags: &["cat.keyboard", "wcag2a", "wcag211"],
         enabled_by_default: true,
         needs_review: false,
         help: "Frames with focusable content must not have tabindex=-1",
         description: "Ensure <frame> and <iframe> elements with focusable content do not have tabindex=\"-1\".",
         docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html",
-    };
-}
+    },
+    run: run_frame_focusable_content,
+};
 
-impl Rule for FrameFocusableContent {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
+fn run_frame_focusable_content(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let open_dialogs: Vec<NodeId> = doc
+        .elements()
+        .filter(|n| n.tag == "dialog" && n.has_attr("open") && doc.is_rendered(n.id))
+        .map(|n| n.id)
+        .collect();
 
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let open_dialogs: Vec<NodeId> = doc
-            .elements()
-            .filter(|n| n.tag == "dialog" && n.has_attr("open") && doc.is_rendered(n.id))
-            .map(|n| n.id)
-            .collect();
-
-        for el in doc.elements() {
-            if !matches!(el.tag.as_str(), "iframe" | "frame")
-                || !doc.is_in_accessibility_tree(el.id)
-            {
-                continue;
-            }
-            let is_tiny_frame = el.rect.is_some_and(|r| r.width <= 1.0 && r.height <= 1.0)
-                || el.computed.as_ref().is_some_and(|c| {
-                    c.client_width.is_some_and(|w| w <= 1.0)
-                        && c.client_height.is_some_and(|h| h <= 1.0)
-                });
-            if is_tiny_frame {
-                continue;
-            }
-            let ancestors = doc.ancestors(el.id);
-            let is_inert = el.has_attr("inert")
-                || ancestors
-                    .iter()
-                    .any(|&anc_id| doc.node(anc_id).is_some_and(|anc| anc.has_attr("inert")));
-            if is_inert {
-                continue;
-            }
-            let behind_open_dialog = open_dialogs
-                .iter()
-                .any(|&dlg_id| dlg_id != el.id && !ancestors.contains(&dlg_id));
-            if behind_open_dialog {
-                continue;
-            }
-            let has_negative_tabindex = el
-                .attr("tabindex")
-                .and_then(|v| v.trim().parse::<i32>().ok())
-                .is_some_and(|t| t < 0);
-            if has_negative_tabindex && el.frame_has_focusable == Some(true) {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+    for el in doc.elements() {
+        if !matches!(el.tag.as_str(), "iframe" | "frame") || !doc.is_in_accessibility_tree(el.id) {
+            continue;
         }
-    }
-}
-
-impl FrameTested {
-    pub const META: RuleMeta = RuleMeta {
-        id: "frame-tested",
-        impact: Impact::Critical,
-        wcag: "Best Practice",
-        tags: &["cat.structure", "best-practice", "review-item"],
-        enabled_by_default: true,
-        needs_review: true,
-        help: "Frames should be tested for accessibility",
-        description: "Ensure <iframe> and <frame> elements have been tested for accessibility.",
-        docs_url: "https://www.w3.org/WAI/standards-guidelines/act/rules/",
-    };
-}
-
-impl Rule for FrameTested {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if !matches!(el.tag.as_str(), "iframe" | "frame")
-                || !doc.is_in_accessibility_tree(el.id)
-            {
-                continue;
-            }
-            if el.frame_tested == Some(false) {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
-        }
-    }
-}
-
-fn is_computed_hidden(computed: &ComputedStyle) -> bool {
-    computed
-        .display
-        .as_deref()
-        .is_some_and(|d| d.trim().eq_ignore_ascii_case("none"))
-        || computed.visibility.as_deref().is_some_and(|v| {
-            let trimmed = v.trim();
-            trimmed.eq_ignore_ascii_case("hidden") || trimmed.eq_ignore_ascii_case("collapse")
-        })
-}
-
-impl HiddenContent {
-    pub const META: RuleMeta = RuleMeta {
-        id: "hidden-content",
-        impact: Impact::Minor,
-        wcag: "Best Practice",
-        tags: &[
-            "cat.structure",
-            "best-practice",
-            "experimental",
-            "review-item",
-        ],
-        enabled_by_default: false,
-        needs_review: false,
-        help: "Hidden content on the page should be analyzed",
-        description: "Inform users about hidden elements with text content that could not be analyzed while hidden.",
-        docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/info-and-relationships.html",
-    };
-}
-
-impl Rule for HiddenContent {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if matches!(
-                el.tag.as_str(),
-                "head" | "script" | "style" | "template" | "noscript" | "meta" | "link" | "title"
-            ) {
-                continue;
-            }
-            let Some(computed) = &el.computed else {
-                continue;
-            };
-            if !is_computed_hidden(computed) {
-                continue;
-            }
-            let ancestor_hidden = doc.ancestors(el.id).into_iter().any(|anc_id| {
-                doc.node(anc_id)
-                    .and_then(|n| n.computed.as_ref())
-                    .is_some_and(is_computed_hidden)
+        let is_tiny_frame = el.rect.is_some_and(|r| r.width <= 1.0 && r.height <= 1.0)
+            || el.computed.as_ref().is_some_and(|c| {
+                c.client_width.is_some_and(|w| w <= 1.0)
+                    && c.client_height.is_some_and(|h| h <= 1.0)
             });
-            if ancestor_hidden {
-                continue;
-            }
-            if !collect_raw_text(doc, el.id).trim().is_empty() {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+        if is_tiny_frame {
+            continue;
+        }
+        if is_inert(doc, el.id) {
+            continue;
+        }
+        let behind_open_dialog = open_dialogs
+            .iter()
+            .any(|&dlg_id| dlg_id != el.id && !doc.ancestors(el.id).any(|aid| aid == dlg_id));
+        if behind_open_dialog {
+            continue;
+        }
+        let has_negative_tabindex = el
+            .attr("tabindex")
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .is_some_and(|t| t < 0);
+        if has_negative_tabindex && el.frame_has_focusable == Some(true) {
+            out.push(Violation::from_node(
+                &FRAME_FOCUSABLE_CONTENT.meta,
+                doc,
+                el.id,
+            ));
         }
     }
 }
 
-impl LinkInTextBlock {
-    pub const META: RuleMeta = RuleMeta {
+pub const LINK_IN_TEXT_BLOCK: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "link-in-text-block",
         impact: Impact::Serious,
         wcag: "1.4.1 (A)",
-        tags: &[
-            "cat.color",
-            "wcag2a",
-            "wcag141",
-            "TTv5",
-            "TT13.a",
-            "EN-301-549",
-            "EN-9.1.4.1",
-            "RGAAv4",
-            "RGAA-10.6.1",
-        ],
+        tags: &["cat.color", "wcag2a", "wcag141"],
         enabled_by_default: true,
         needs_review: false,
         help: "Links must be distinguishable without relying on color",
         description: "Ensure links within text blocks are underlined or have at least 3.0:1 contrast against surrounding text.",
         docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html",
-    };
-}
+    },
+    run: run_link_in_text_block,
+};
 
 fn block_has_non_link_text(doc: &Document, node_id: NodeId, excluded_id: NodeId) -> bool {
     let mut visited = HashSet::new();
@@ -1122,103 +954,87 @@ fn link_has_visual_style_cue(
     false
 }
 
-impl Rule for LinkInTextBlock {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if el.tag != "a"
-                || !el.has_attr("href")
-                || !doc.is_in_accessibility_tree(el.id)
-                || is_visually_hidden(doc, el.id)
-            {
-                continue;
-            }
-            let Some(link_computed) = &el.computed else {
-                continue;
-            };
-            if link_computed.color.is_none() || is_block_display(link_computed.display.as_deref()) {
-                continue;
-            }
-            let Some(text_block_id) = doc
-                .ancestors(el.id)
-                .into_iter()
-                .find(|&anc_id| doc.node(anc_id).is_some_and(is_block_container_element))
-            else {
-                continue;
-            };
-            if !doc.node(text_block_id).is_some_and(|anc| {
-                matches!(
-                    anc.tag.as_str(),
-                    "p" | "li" | "td" | "th" | "blockquote" | "figcaption" | "dd" | "div"
-                )
-            }) {
-                continue;
-            }
-            if !link_is_in_prose_text_block(doc, text_block_id, el.id) {
-                continue;
-            }
-            let Some(parent_computed) = doc.node(text_block_id).and_then(|n| n.computed.as_ref())
-            else {
-                continue;
-            };
-            if parent_computed.color.is_none() {
-                continue;
-            }
-            if link_has_visual_style_cue(doc, el, link_computed, parent_computed) {
-                continue;
-            }
-            let bg = effective_background(doc, el.id);
-            let Some(link_fg) = effective_foreground(doc, el.id, bg) else {
-                continue;
-            };
-            let Some(parent_fg) = effective_foreground(doc, text_block_id, bg) else {
-                continue;
-            };
-            if link_fg == parent_fg {
-                continue;
-            }
-            let ratio = contrast_ratio(link_fg, parent_fg);
-            if ratio + 0.005 < LINK_IN_TEXT_MIN_CONTRAST {
-                out.push(Violation::with_detail(
-                    &self.meta(),
+fn run_link_in_text_block(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if el.tag != "a"
+            || !el.has_attr("href")
+            || !doc.is_in_accessibility_tree(el.id)
+            || is_visually_hidden(doc, el.id)
+        {
+            continue;
+        }
+        let Some(link_computed) = &el.computed else {
+            continue;
+        };
+        if link_computed.color.is_none() || is_block_display(link_computed.display.as_deref()) {
+            continue;
+        }
+        let Some(text_block_id) = doc
+            .ancestors(el.id)
+            .into_iter()
+            .find(|&anc_id| doc.node(anc_id).is_some_and(is_block_container_element))
+        else {
+            continue;
+        };
+        if !doc.node(text_block_id).is_some_and(|anc| {
+            matches!(
+                anc.tag.as_str(),
+                "p" | "li" | "td" | "th" | "blockquote" | "figcaption" | "dd" | "div"
+            )
+        }) {
+            continue;
+        }
+        if !link_is_in_prose_text_block(doc, text_block_id, el.id) {
+            continue;
+        }
+        let Some(parent_computed) = doc.node(text_block_id).and_then(|n| n.computed.as_ref())
+        else {
+            continue;
+        };
+        if parent_computed.color.is_none() {
+            continue;
+        }
+        if link_has_visual_style_cue(doc, el, link_computed, parent_computed) {
+            continue;
+        }
+        let bg = effective_background(doc, el.id);
+        let Some(link_fg) = effective_foreground(doc, el.id, bg) else {
+            continue;
+        };
+        let Some(parent_fg) = effective_foreground(doc, text_block_id, bg) else {
+            continue;
+        };
+        if link_fg == parent_fg {
+            continue;
+        }
+        let ratio = contrast_ratio(link_fg, parent_fg);
+        if ratio + 0.005 < LINK_IN_TEXT_MIN_CONTRAST {
+            out.push(Violation::with_detail(
+                    &LINK_IN_TEXT_BLOCK.meta,
                     doc,
                     el.id,
                     format!(
                         "Non-underlined link has {ratio:.2}:1 contrast against surrounding text (minimum is 3.0:1)."
                     ),
                 ));
-            }
         }
     }
 }
 
-impl NoAutoplayAudio {
-    pub const META: RuleMeta = RuleMeta {
+pub const NO_AUTOPLAY_AUDIO: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "no-autoplay-audio",
         impact: Impact::Moderate,
         wcag: "1.4.2 (A)",
-        tags: &[
-            "cat.time-and-media",
-            "wcag2a",
-            "wcag142",
-            "TTv5",
-            "TT2.a",
-            "EN-301-549",
-            "EN-9.1.4.2",
-            "ACT",
-            "RGAAv4",
-            "RGAA-4.10.1",
-        ],
+        tags: &["cat.time-and-media", "wcag2a", "wcag142", "ACT"],
         enabled_by_default: true,
         needs_review: true,
         help: "<video> or <audio> elements must not play automatically",
         description: "Ensure <video> or <audio> elements do not autoplay audio for more than 3 seconds without a mechanism to pause or mute.",
         docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/audio-control.html",
-    };
-}
+    },
+    run: run_no_autoplay_audio,
+};
 
 fn parse_npt_timestamp(raw: &str) -> Option<f32> {
     let trimmed = raw.trim();
@@ -1305,98 +1121,68 @@ fn effective_media_duration(doc: &Document, el: &Node) -> Option<f32> {
             })
         });
 
-    if let Some((start, end_opt)) = fragment_range {
-        return match (end_opt, el.media_duration_secs) {
-            (Some(end), Some(total)) => Some((end.min(total) - start).max(0.0)),
-            (Some(end), None) => Some((end - start).max(0.0)),
-            (None, Some(total)) => Some((total - start).max(0.0)),
-            (None, None) => None,
-        };
-    }
-
-    el.media_duration_secs
+    fragment_range.and_then(|(start, end_opt)| end_opt.map(|end| (end - start).max(0.0)))
 }
 
-impl Rule for NoAutoplayAudio {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if !matches!(el.tag.as_str(), "audio" | "video") || !doc.is_in_accessibility_tree(el.id)
-            {
-                continue;
-            }
-            if !el.has_attr("autoplay") || el.has_attr("muted") || el.has_attr("controls") {
-                continue;
-            }
-            let exceeds_limit =
-                effective_media_duration(doc, el).is_none_or(|secs| secs > MAX_AUTOPLAY_SECS);
-            if exceeds_limit {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+fn run_no_autoplay_audio(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if !matches!(el.tag.as_str(), "audio" | "video") || !doc.is_in_accessibility_tree(el.id) {
+            continue;
+        }
+        if !el.has_attr("autoplay") || el.has_attr("muted") || el.has_attr("controls") {
+            continue;
+        }
+        let exceeds_limit =
+            effective_media_duration(doc, el).is_none_or(|secs| secs > MAX_AUTOPLAY_SECS);
+        if exceeds_limit {
+            out.push(Violation::from_node(&NO_AUTOPLAY_AUDIO.meta, doc, el.id));
         }
     }
 }
 
-impl PAsHeading {
-    pub const META: RuleMeta = RuleMeta {
+pub const P_AS_HEADING: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "p-as-heading",
         impact: Impact::Serious,
         wcag: "1.3.1 (A)",
-        tags: &[
-            "cat.semantics",
-            "wcag2a",
-            "wcag131",
-            "EN-301-549",
-            "EN-9.1.3.1",
-            "RGAAv4",
-            "RGAA-9.1.3",
-            "experimental",
-        ],
+        tags: &["cat.semantics", "wcag2a", "wcag131", "experimental"],
         enabled_by_default: false,
         needs_review: false,
         help: "Styled <p> elements must not be used as headings",
         description: "Use semantic heading elements (<h1>-<h6>) instead of styling short <p> elements larger or bolder than body paragraphs.",
         docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/info-and-relationships.html",
-    };
-}
+    },
+    run: run_p_as_heading,
+};
 
-impl Rule for PAsHeading {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
+fn run_p_as_heading(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    for el in doc.elements() {
+        if el.tag != "p" || !doc.is_in_accessibility_tree(el.id) {
+            continue;
+        }
+        let Some(computed) = &el.computed else {
+            continue;
+        };
+        let text = normalize_whitespace(&collect_raw_text(doc, el.id));
+        if text.is_empty() || text.len() >= 80 || text.ends_with('.') {
+            continue;
+        }
+        let Some(next_p) = next_sibling_paragraph(doc, el) else {
+            continue;
+        };
+        let Some(sib_computed) = &next_p.computed else {
+            continue;
+        };
 
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if el.tag != "p" || !doc.is_in_accessibility_tree(el.id) {
-                continue;
-            }
-            let Some(computed) = &el.computed else {
-                continue;
-            };
-            let text = normalize_whitespace(&collect_raw_text(doc, el.id));
-            if text.is_empty() || text.len() >= 80 || text.ends_with('.') {
-                continue;
-            }
-            let Some(next_p) = next_sibling_paragraph(doc, el) else {
-                continue;
-            };
-            let Some(sib_computed) = &next_p.computed else {
-                continue;
-            };
+        let el_size = computed.font_size_px.unwrap_or(16.0);
+        let sib_size = sib_computed.font_size_px.unwrap_or(16.0);
+        let el_weight = computed.font_weight.unwrap_or(400);
+        let sib_weight = sib_computed.font_weight.unwrap_or(400);
 
-            let el_size = computed.font_size_px.unwrap_or(16.0);
-            let sib_size = sib_computed.font_size_px.unwrap_or(16.0);
-            let el_weight = computed.font_weight.unwrap_or(400);
-            let sib_weight = sib_computed.font_weight.unwrap_or(400);
-
-            let is_larger = el_size >= sib_size * 1.25;
-            let is_bolder = el_weight >= 700 && sib_weight < 700;
-            if is_larger || is_bolder {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+        let is_larger = el_size >= sib_size * 1.25;
+        let is_bolder = el_weight >= 700 && sib_weight < 700;
+        if is_larger || is_bolder {
+            out.push(Violation::from_node(&P_AS_HEADING.meta, doc, el.id));
         }
     }
 }
@@ -1443,31 +1229,20 @@ fn has_focusable_descendant(doc: &Document, id: NodeId) -> bool {
     false
 }
 
-impl ScrollableRegionFocusable {
-    pub const META: RuleMeta = RuleMeta {
+pub const SCROLLABLE_REGION_FOCUSABLE: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "scrollable-region-focusable",
         impact: Impact::Serious,
         wcag: "2.1.1 (A)",
-        tags: &[
-            "cat.keyboard",
-            "wcag2a",
-            "wcag211",
-            "wcag213",
-            "TTv5",
-            "TT4.a",
-            "EN-301-549",
-            "EN-9.2.1.1",
-            "EN-9.2.1.3",
-            "RGAAv4",
-            "RGAA-7.3.2",
-        ],
+        tags: &["cat.keyboard", "wcag2a", "wcag211", "wcag213"],
         enabled_by_default: true,
         needs_review: false,
         help: "Scrollable region must have keyboard access",
         description: "Ensure scrollable containers with overflowing content are keyboard-focusable or contain a focusable descendant.",
         docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html",
-    };
-}
+    },
+    run: run_scrollable_region_focusable,
+};
 
 fn has_meaningful_scrollable_content(doc: &Document, id: NodeId) -> bool {
     let mut visited = HashSet::new();
@@ -1506,42 +1281,44 @@ fn has_meaningful_scrollable_content(doc: &Document, id: NodeId) -> bool {
     false
 }
 
-impl Rule for ScrollableRegionFocusable {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        for el in doc.elements() {
-            if matches!(el.tag.as_str(), "html" | "body")
-                || !doc.is_in_accessibility_tree(el.id)
-                || is_visually_hidden(doc, el.id)
-                || el.rect.is_some_and(|r| r.width <= 0.0 || r.height <= 0.0)
-            {
-                continue;
-            }
-            let Some(computed) = &el.computed else {
-                continue;
-            };
-            let overflows_y = is_scroll_overflow(computed.overflow_y.as_deref())
-                && computed
-                    .scroll_height
-                    .zip(computed.client_height)
-                    .is_some_and(|(s, c)| s > c + 1.0);
-            let overflows_x = is_scroll_overflow(computed.overflow_x.as_deref())
-                && computed
-                    .scroll_width
-                    .zip(computed.client_width)
-                    .is_some_and(|(s, c)| s > c + 1.0);
-            if !overflows_y && !overflows_x {
-                continue;
-            }
-            if !has_meaningful_scrollable_content(doc, el.id) {
-                continue;
-            }
-            if !is_sequentially_focusable(el) && !has_focusable_descendant(doc, el.id) {
-                out.push(Violation::from_node(&self.meta(), doc, el.id));
-            }
+fn run_scrollable_region_focusable(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    for el in doc.elements() {
+        if matches!(el.tag.as_str(), "html" | "body")
+            || !doc.is_in_accessibility_tree(el.id)
+            || is_visually_hidden(doc, el.id)
+            || el.rect.is_some_and(|r| r.width <= 0.0 || r.height <= 0.0)
+        {
+            continue;
+        }
+        let Some(computed) = &el.computed else {
+            continue;
+        };
+        let overflows_y = is_scroll_overflow(computed.overflow_y.as_deref())
+            && computed
+                .scroll_height
+                .zip(computed.client_height)
+                .is_some_and(|(s, c)| s > c + 1.0);
+        let overflows_x = is_scroll_overflow(computed.overflow_x.as_deref())
+            && computed
+                .scroll_width
+                .zip(computed.client_width)
+                .is_some_and(|(s, c)| s > c + 1.0);
+        if !overflows_y && !overflows_x {
+            continue;
+        }
+        if !has_meaningful_scrollable_content(doc, el.id) {
+            continue;
+        }
+        if !is_sequentially_focusable(el) && !has_focusable_descendant(doc, el.id) {
+            out.push(Violation::from_node(
+                &SCROLLABLE_REGION_FOCUSABLE.meta,
+                doc,
+                el.id,
+            ));
         }
     }
 }
@@ -1602,25 +1379,20 @@ fn circles_intersect(ax: f64, ay: f64, bx: f64, by: f64, diameter: f64) -> bool 
     dx * dx + dy * dy < effective_d * effective_d
 }
 
-impl TargetSize {
-    pub const META: RuleMeta = RuleMeta {
+pub const TARGET_SIZE: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "target-size",
         impact: Impact::Serious,
         wcag: "2.5.8 (AA)",
-        tags: &[
-            "cat.sensory-and-visual-cues",
-            "wcag22aa",
-            "wcag258",
-            "EN-301-549v4",
-            "EN-9.2.5.8",
-        ],
+        tags: &["cat.sensory-and-visual-cues", "wcag22aa", "wcag258"],
         enabled_by_default: true,
         needs_review: false,
         help: "Interactive targets must be at least 24 by 24 CSS pixels",
         description: "Ensure interactive controls have a bounding box of at least 24x24 CSS pixels or satisfy the WCAG 2.5.8 24px spacing exception.",
         docs_url: "https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html",
-    };
-}
+    },
+    run: run_target_size,
+};
 
 const MAX_CELLS_PER_TARGET: i64 = 64;
 const MAX_TARGET_COORD: f64 = 1.0e7;
@@ -1672,97 +1444,91 @@ fn build_target_spatial_grid(
     (grid, large_targets)
 }
 
-impl Rule for TargetSize {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    #[allow(clippy::cast_possible_truncation)]
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        // Collect all visible interactive targets once for the WCAG 2.5.8 spacing check.
-        let targets: Vec<(NodeId, Rect, bool, bool)> = doc
-            .elements()
-            .filter_map(|el| {
-                if !doc.is_in_accessibility_tree(el.id) || !is_interactive_control(doc, el) {
-                    return None;
-                }
-                let rect = el.rect?;
-                if is_visually_hidden_target(doc, el, rect) {
-                    return None;
-                }
-                let undersized = is_undersized_rect(rect);
-                let inline_exempt = is_inline_in_text_block(doc, el);
-                Some((el.id, rect, undersized, inline_exempt))
-            })
-            .collect();
-
-        let diameter = f64::from(MIN_TARGET_SIZE_PX);
-        let radius = diameter / 2.0;
-        let (grid, large_targets) = build_target_spatial_grid(&targets, diameter);
-
-        let conflicts_with = |id: NodeId, cx: f64, cy: f64, other_idx: usize| -> bool {
-            let Some(&(other_id, other_rect, other_undersized, _)) = targets.get(other_idx) else {
-                return false;
-            };
-            if other_id == id {
-                return false;
+#[allow(clippy::cast_possible_truncation)]
+fn run_target_size(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    // Collect all visible interactive targets once for the WCAG 2.5.8 spacing check.
+    let targets: Vec<(NodeId, Rect, bool, bool)> = doc
+        .elements()
+        .filter_map(|el| {
+            if !doc.is_in_accessibility_tree(el.id) || !is_interactive_control(doc, el) {
+                return None;
             }
-            if circle_intersects_rect(cx, cy, radius, other_rect) {
+            let rect = el.rect?;
+            if is_visually_hidden_target(doc, el, rect) {
+                return None;
+            }
+            let undersized = is_undersized_rect(rect);
+            let inline_exempt = is_inline_in_text_block(doc, el);
+            Some((el.id, rect, undersized, inline_exempt))
+        })
+        .collect();
+
+    let diameter = f64::from(MIN_TARGET_SIZE_PX);
+    let radius = diameter / 2.0;
+    let (grid, large_targets) = build_target_spatial_grid(&targets, diameter);
+
+    let conflicts_with = |id: NodeId, cx: f64, cy: f64, other_idx: usize| -> bool {
+        let Some(&(other_id, other_rect, other_undersized, _)) = targets.get(other_idx) else {
+            return false;
+        };
+        if other_id == id {
+            return false;
+        }
+        if circle_intersects_rect(cx, cy, radius, other_rect) {
+            return true;
+        }
+        if other_undersized {
+            let ox = f64::from(other_rect.x) + f64::from(other_rect.width) / 2.0;
+            let oy = f64::from(other_rect.y) + f64::from(other_rect.height) / 2.0;
+            if circles_intersect(cx, cy, ox, oy, diameter) {
                 return true;
             }
-            if other_undersized {
-                let ox = f64::from(other_rect.x) + f64::from(other_rect.width) / 2.0;
-                let oy = f64::from(other_rect.y) + f64::from(other_rect.height) / 2.0;
-                if circles_intersect(cx, cy, ox, oy, diameter) {
-                    return true;
-                }
-            }
-            false
-        };
+        }
+        false
+    };
 
-        for &(id, rect, undersized, inline_exempt) in &targets {
-            if !undersized || inline_exempt {
-                continue;
-            }
-            let cx = f64::from(rect.x) + f64::from(rect.width) / 2.0;
-            let cy = f64::from(rect.y) + f64::from(rect.height) / 2.0;
+    for &(id, rect, undersized, inline_exempt) in &targets {
+        if !undersized || inline_exempt {
+            continue;
+        }
+        let cx = f64::from(rect.x) + f64::from(rect.width) / 2.0;
+        let cy = f64::from(rect.y) + f64::from(rect.height) / 2.0;
 
-            // WCAG 2.5.8 Spacing Exception: passes if a 24px-diameter circle centered on
-            // the target does not intersect any other visible target's bounding box or the
-            // 24px-diameter circle of any other undersized target.
-            let mut cramped = large_targets
-                .iter()
-                .any(|&other_idx| conflicts_with(id, cx, cy, other_idx));
+        // WCAG 2.5.8 Spacing Exception: passes if a 24px-diameter circle centered on
+        // the target does not intersect any other visible target's bounding box or the
+        // 24px-diameter circle of any other undersized target.
+        let mut cramped = large_targets
+            .iter()
+            .any(|&other_idx| conflicts_with(id, cx, cy, other_idx));
 
-            if !cramped {
-                if !cx.is_finite()
-                    || !cy.is_finite()
-                    || cx.abs() > MAX_TARGET_COORD
-                    || cy.abs() > MAX_TARGET_COORD
-                {
-                    cramped =
-                        (0..targets.len()).any(|other_idx| conflicts_with(id, cx, cy, other_idx));
-                } else {
-                    let ax = (cx / diameter).floor() as i32;
-                    let ay = (cy / diameter).floor() as i32;
-                    'cells: for dx in -1..=1 {
-                        for dy in -1..=1 {
-                            if let Some(bucket) = grid.get(&(ax + dx, ay + dy)) {
-                                for &other_idx in bucket {
-                                    if conflicts_with(id, cx, cy, other_idx) {
-                                        cramped = true;
-                                        break 'cells;
-                                    }
+        if !cramped {
+            if !cx.is_finite()
+                || !cy.is_finite()
+                || cx.abs() > MAX_TARGET_COORD
+                || cy.abs() > MAX_TARGET_COORD
+            {
+                cramped = (0..targets.len()).any(|other_idx| conflicts_with(id, cx, cy, other_idx));
+            } else {
+                let ax = (cx / diameter).floor() as i32;
+                let ay = (cy / diameter).floor() as i32;
+                'cells: for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        if let Some(bucket) = grid.get(&(ax + dx, ay + dy)) {
+                            for &other_idx in bucket {
+                                if conflicts_with(id, cx, cy, other_idx) {
+                                    cramped = true;
+                                    break 'cells;
                                 }
                             }
                         }
                     }
                 }
             }
+        }
 
-            if cramped {
-                out.push(Violation::with_detail(
-                    &self.meta(),
+        if cramped {
+            out.push(Violation::with_detail(
+                    &TARGET_SIZE.meta,
                     doc,
                     id,
                     format!(
@@ -1770,19 +1536,18 @@ impl Rule for TargetSize {
                         rect.width, rect.height
                     ),
                 ));
-            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AuditOptions, ComputedStyle, Document, LINK_IN_TEXT_BLOCK, Rgba, Violation};
     use crate::html::parse_html;
 
     fn run_link_in_text_block(doc: &Document) -> Vec<Violation> {
         let mut out = Vec::new();
-        LinkInTextBlock.run(doc, &mut out);
+        (LINK_IN_TEXT_BLOCK.run)(doc, &AuditOptions::default(), &mut out);
         out
     }
 

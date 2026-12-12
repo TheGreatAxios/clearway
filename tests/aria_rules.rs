@@ -1,6 +1,6 @@
 //! Focused pass + fail tests for all 22 WAI-ARIA rules added in Milestone 2.
 
-use clearway::{AuditOptions, BUILTIN_RULES, Violation, audit_html};
+use clearway::{AuditOptions, RULES, Violation, audit_html};
 
 fn page(body: &str) -> String {
     format!(
@@ -32,7 +32,7 @@ fn violations_with_disabled(html: &str, rule_id: &str) -> Vec<Violation> {
 
 #[test]
 fn registry_has_at_least_fifty_builtin_rules() {
-    assert!(BUILTIN_RULES.len() >= 50);
+    assert!(RULES.len() >= 50);
 }
 
 #[test]

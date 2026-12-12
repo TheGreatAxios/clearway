@@ -192,7 +192,7 @@ pub fn effective_background(doc: &Document, id: NodeId) -> Rgba {
         }
     }
 
-    let mut chain = doc.ancestors(id);
+    let mut chain: Vec<NodeId> = doc.ancestors(id).collect();
     chain.reverse();
     chain.push(id);
 

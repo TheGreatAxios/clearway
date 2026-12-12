@@ -1,6 +1,6 @@
 //! Focused pass + fail tests for Document, Names, Forms, Lists, and Media rules.
 
-use clearway::{AuditOptions, BUILTIN_RULES, Violation, audit_html};
+use clearway::{AuditOptions, RULES, Violation, audit_html};
 
 fn page(body: &str) -> String {
     format!(
@@ -54,7 +54,7 @@ fn incomplete_with_disabled(html: &str, rule_id: &str) -> Vec<Violation> {
 
 #[test]
 fn registry_has_at_least_seventy_nine_builtin_rules() {
-    assert!(BUILTIN_RULES.len() >= 79);
+    assert!(RULES.len() >= 79);
 }
 
 #[test]
@@ -317,28 +317,6 @@ fn structure_list_and_duplicate_id_rules_milestone3_pass_and_fail() {
            <div role="list"><li>In role list</li></div>"#,
     );
     assert_eq!(violations(&li, "listitem").len(), 1);
-
-    // 24. duplicate-id (disabled by default)
-    let dup = page(
-        r#"<div id="dup">First</div>
-           <div id="dup">Second</div>
-           <div id="unique">Unique</div>"#,
-    );
-    assert_eq!(violations(&dup, "duplicate-id").len(), 0);
-    assert_eq!(violations_with_disabled(&dup, "duplicate-id").len(), 1);
-
-    // 25. duplicate-id-active (disabled by default)
-    let dup_active = page(
-        r#"<button id="act">One</button>
-           <button id="act">Two</button>
-           <div id="inert">A</div>
-           <div id="inert">B</div>"#,
-    );
-    assert_eq!(violations(&dup_active, "duplicate-id-active").len(), 0);
-    assert_eq!(
-        violations_with_disabled(&dup_active, "duplicate-id-active").len(),
-        1
-    );
 }
 
 #[test]

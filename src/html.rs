@@ -44,9 +44,7 @@ fn build_node(
         text,
         computed: None,
         rect: None,
-        frame_tested: None,
         frame_has_focusable: None,
-        media_duration_secs: None,
     });
 
     let mut child_ids = Vec::new();

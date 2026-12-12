@@ -9,17 +9,7 @@ use std::collections::BTreeMap;
 use crate::accname::accessible_name;
 use crate::aria::explicit_role;
 use crate::ir::{Document, MAX_TRAVERSAL_DEPTH, Node, NodeId};
-use crate::rule::{Impact, Rule, RuleMeta, Violation};
-
-pub struct LandmarkBannerIsTopLevel;
-pub struct LandmarkComplementaryIsTopLevel;
-pub struct LandmarkContentinfoIsTopLevel;
-pub struct LandmarkMainIsTopLevel;
-pub struct LandmarkNoDuplicateBanner;
-pub struct LandmarkNoDuplicateContentinfo;
-pub struct LandmarkNoDuplicateMain;
-pub struct LandmarkUnique;
-pub struct Region;
+use crate::rule::{AuditOptions, Impact, RuleEntry, RuleMeta, Violation};
 
 /// Returns `true` if `node` has an HTML sectioning ancestor (`<article>`,
 /// `<aside>`, `<main>`, `<nav>`, or `<section>`), which suppresses implicit
@@ -120,8 +110,8 @@ fn check_no_duplicate_landmark(
     }
 }
 
-impl LandmarkBannerIsTopLevel {
-    pub const META: RuleMeta = RuleMeta {
+pub const LANDMARK_BANNER_IS_TOP_LEVEL: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "landmark-banner-is-top-level",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
@@ -131,21 +121,20 @@ impl LandmarkBannerIsTopLevel {
         help: "Banner landmark should not be contained in another landmark",
         description: "Ensure the banner landmark is at top level and not nested inside another landmark.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/banner.html",
-    };
+    },
+    run: run_landmark_banner_is_top_level,
+};
+
+fn run_landmark_banner_is_top_level(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    check_landmark_top_level(doc, &LANDMARK_BANNER_IS_TOP_LEVEL.meta, "banner", out);
 }
 
-impl Rule for LandmarkBannerIsTopLevel {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        check_landmark_top_level(doc, &self.meta(), "banner", out);
-    }
-}
-
-impl LandmarkComplementaryIsTopLevel {
-    pub const META: RuleMeta = RuleMeta {
+pub const LANDMARK_COMPLEMENTARY_IS_TOP_LEVEL: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "landmark-complementary-is-top-level",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
@@ -155,21 +144,25 @@ impl LandmarkComplementaryIsTopLevel {
         help: "Aside should not be contained in another landmark",
         description: "Ensure the complementary landmark or aside is at top level and not nested inside another landmark.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/complementary.html",
-    };
+    },
+    run: run_landmark_complementary_is_top_level,
+};
+
+fn run_landmark_complementary_is_top_level(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    check_landmark_top_level(
+        doc,
+        &LANDMARK_COMPLEMENTARY_IS_TOP_LEVEL.meta,
+        "complementary",
+        out,
+    );
 }
 
-impl Rule for LandmarkComplementaryIsTopLevel {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        check_landmark_top_level(doc, &self.meta(), "complementary", out);
-    }
-}
-
-impl LandmarkContentinfoIsTopLevel {
-    pub const META: RuleMeta = RuleMeta {
+pub const LANDMARK_CONTENTINFO_IS_TOP_LEVEL: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "landmark-contentinfo-is-top-level",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
@@ -179,21 +172,25 @@ impl LandmarkContentinfoIsTopLevel {
         help: "Contentinfo landmark should not be contained in another landmark",
         description: "Ensure the contentinfo landmark is at top level and not nested inside another landmark.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/contentinfo.html",
-    };
+    },
+    run: run_landmark_contentinfo_is_top_level,
+};
+
+fn run_landmark_contentinfo_is_top_level(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    check_landmark_top_level(
+        doc,
+        &LANDMARK_CONTENTINFO_IS_TOP_LEVEL.meta,
+        "contentinfo",
+        out,
+    );
 }
 
-impl Rule for LandmarkContentinfoIsTopLevel {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        check_landmark_top_level(doc, &self.meta(), "contentinfo", out);
-    }
-}
-
-impl LandmarkMainIsTopLevel {
-    pub const META: RuleMeta = RuleMeta {
+pub const LANDMARK_MAIN_IS_TOP_LEVEL: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "landmark-main-is-top-level",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
@@ -203,21 +200,20 @@ impl LandmarkMainIsTopLevel {
         help: "Main landmark should not be contained in another landmark",
         description: "Ensure the main landmark is at top level and not nested inside another landmark.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/main.html",
-    };
+    },
+    run: run_landmark_main_is_top_level,
+};
+
+fn run_landmark_main_is_top_level(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    check_landmark_top_level(doc, &LANDMARK_MAIN_IS_TOP_LEVEL.meta, "main", out);
 }
 
-impl Rule for LandmarkMainIsTopLevel {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        check_landmark_top_level(doc, &self.meta(), "main", out);
-    }
-}
-
-impl LandmarkNoDuplicateBanner {
-    pub const META: RuleMeta = RuleMeta {
+pub const LANDMARK_NO_DUPLICATE_BANNER: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "landmark-no-duplicate-banner",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
@@ -227,21 +223,20 @@ impl LandmarkNoDuplicateBanner {
         help: "Document should not have more than one banner landmark",
         description: "Ensure the document has at most one banner landmark.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/banner.html",
-    };
+    },
+    run: run_landmark_no_duplicate_banner,
+};
+
+fn run_landmark_no_duplicate_banner(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    check_no_duplicate_landmark(doc, &LANDMARK_NO_DUPLICATE_BANNER.meta, "banner", out);
 }
 
-impl Rule for LandmarkNoDuplicateBanner {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        check_no_duplicate_landmark(doc, &self.meta(), "banner", out);
-    }
-}
-
-impl LandmarkNoDuplicateContentinfo {
-    pub const META: RuleMeta = RuleMeta {
+pub const LANDMARK_NO_DUPLICATE_CONTENTINFO: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "landmark-no-duplicate-contentinfo",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
@@ -251,21 +246,25 @@ impl LandmarkNoDuplicateContentinfo {
         help: "Document should not have more than one contentinfo landmark",
         description: "Ensure the document has at most one contentinfo landmark.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/contentinfo.html",
-    };
+    },
+    run: run_landmark_no_duplicate_contentinfo,
+};
+
+fn run_landmark_no_duplicate_contentinfo(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    check_no_duplicate_landmark(
+        doc,
+        &LANDMARK_NO_DUPLICATE_CONTENTINFO.meta,
+        "contentinfo",
+        out,
+    );
 }
 
-impl Rule for LandmarkNoDuplicateContentinfo {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        check_no_duplicate_landmark(doc, &self.meta(), "contentinfo", out);
-    }
-}
-
-impl LandmarkNoDuplicateMain {
-    pub const META: RuleMeta = RuleMeta {
+pub const LANDMARK_NO_DUPLICATE_MAIN: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "landmark-no-duplicate-main",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
@@ -275,21 +274,20 @@ impl LandmarkNoDuplicateMain {
         help: "Document should not have more than one main landmark",
         description: "Ensure the document has at most one main landmark.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/main.html",
-    };
+    },
+    run: run_landmark_no_duplicate_main,
+};
+
+fn run_landmark_no_duplicate_main(
+    doc: &Document,
+    _options: &AuditOptions,
+    out: &mut Vec<Violation>,
+) {
+    check_no_duplicate_landmark(doc, &LANDMARK_NO_DUPLICATE_MAIN.meta, "main", out);
 }
 
-impl Rule for LandmarkNoDuplicateMain {
-    fn meta(&self) -> RuleMeta {
-        Self::META
-    }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        check_no_duplicate_landmark(doc, &self.meta(), "main", out);
-    }
-}
-
-impl LandmarkUnique {
-    pub const META: RuleMeta = RuleMeta {
+pub const LANDMARK_UNIQUE: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "landmark-unique",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
@@ -299,81 +297,76 @@ impl LandmarkUnique {
         help: "Landmarks should have a unique role or role/label/title (i.e. accessible name) combination",
         description: "When multiple landmarks share the same role, distinguish each with a unique accessible name.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/practices/landmark-regions/",
-    };
-}
+    },
+    run: run_landmark_unique,
+};
 
-impl Rule for LandmarkUnique {
-    fn meta(&self) -> RuleMeta {
-        Self::META
+fn run_landmark_unique(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let mut groups: BTreeMap<(&'static str, String), Vec<NodeId>> = BTreeMap::new();
+    for el in doc.elements() {
+        if !doc.is_in_accessibility_tree(el.id) {
+            continue;
+        }
+        let Some(role) = landmark_role(doc, el) else {
+            continue;
+        };
+        let key = (role, accessible_name(doc, el.id).to_ascii_lowercase());
+        groups.entry(key).or_default().push(el.id);
     }
 
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let mut groups: BTreeMap<(&'static str, String), Vec<NodeId>> = BTreeMap::new();
-        for el in doc.elements() {
-            if !doc.is_in_accessibility_tree(el.id) {
-                continue;
-            }
-            let Some(role) = landmark_role(doc, el) else {
-                continue;
-            };
-            let key = (role, accessible_name(doc, el.id).to_ascii_lowercase());
-            groups.entry(key).or_default().push(el.id);
+    for ((role, name), nodes) in groups {
+        if nodes.len() <= 1 {
+            continue;
         }
-
-        for ((role, name), nodes) in groups {
-            if nodes.len() <= 1 {
-                continue;
-            }
-            let detail = if name.is_empty() {
-                format!(
-                    "Multiple '{role}' landmarks exist without unique accessible names (add aria-label or aria-labelledby)."
-                )
-            } else {
-                format!(
-                    "Landmark role '{role}' with accessible name '{name}' is duplicated across multiple landmarks."
-                )
-            };
-            out.push(Violation::with_detail(&self.meta(), doc, nodes[0], detail));
-        }
+        let detail = if name.is_empty() {
+            format!(
+                "Multiple '{role}' landmarks exist without unique accessible names (add aria-label or aria-labelledby)."
+            )
+        } else {
+            format!(
+                "Landmark role '{role}' with accessible name '{name}' is duplicated across multiple landmarks."
+            )
+        };
+        out.push(Violation::with_detail(
+            &LANDMARK_UNIQUE.meta,
+            doc,
+            nodes[0],
+            detail,
+        ));
     }
 }
 
-impl Region {
-    pub const META: RuleMeta = RuleMeta {
+pub const REGION: RuleEntry = RuleEntry {
+    meta: RuleMeta {
         id: "region",
         impact: Impact::Moderate,
         wcag: "1.3.1 (Best Practice)",
-        tags: &["cat.keyboard", "best-practice", "RGAAv4", "RGAA-9.2.1"],
+        tags: &["cat.keyboard", "best-practice"],
         enabled_by_default: true,
         needs_review: false,
         help: "All page content should be contained by landmarks",
         description: "Ensure all visible page content is contained within a landmark region.",
         docs_url: "https://www.w3.org/WAI/ARIA/apg/practices/landmark-regions/",
+    },
+    run: run_region,
+};
+
+fn run_region(doc: &Document, _options: &AuditOptions, out: &mut Vec<Violation>) {
+    let Some(body) = doc.elements().find(|n| n.tag == "body") else {
+        return;
     };
-}
-
-impl Rule for Region {
-    fn meta(&self) -> RuleMeta {
-        Self::META
+    if !doc.is_in_accessibility_tree(body.id) {
+        return;
     }
-
-    fn run(&self, doc: &Document, out: &mut Vec<Violation>) {
-        let Some(body) = doc.elements().find(|n| n.tag == "body") else {
-            return;
-        };
-        if !doc.is_in_accessibility_tree(body.id) {
-            return;
-        }
-        if doc.has_direct_text(body.id) {
-            out.push(Violation::from_node(&self.meta(), doc, body.id));
-        }
-        let mut flags = vec![0u8; doc.nodes.len()];
-        let mut computed = vec![false; doc.nodes.len()];
-        let mut visited = vec![false; doc.nodes.len()];
-        for &cid in &body.children {
-            compute_region_flags(doc, cid, 0, &mut flags, &mut computed);
-            check_region_subtree(doc, cid, 0, &flags, &mut visited, &self.meta(), out);
-        }
+    if doc.has_direct_text(body.id) {
+        out.push(Violation::from_node(&REGION.meta, doc, body.id));
+    }
+    let mut flags = vec![0u8; doc.nodes.len()];
+    let mut computed = vec![false; doc.nodes.len()];
+    let mut visited = vec![false; doc.nodes.len()];
+    for &cid in &body.children {
+        compute_region_flags(doc, cid, 0, &mut flags, &mut computed);
+        check_region_subtree(doc, cid, 0, &flags, &mut visited, &REGION.meta, out);
     }
 }
 

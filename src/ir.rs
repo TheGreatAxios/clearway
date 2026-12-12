@@ -102,8 +102,6 @@ pub struct ComputedStyle {
     #[serde(default)]
     pub pointer_events: Option<String>,
     #[serde(default)]
-    pub flex_direction: Option<String>,
-    #[serde(default)]
     pub is_clipped: bool,
 }
 
@@ -129,11 +127,7 @@ pub struct Node {
     #[serde(default)]
     pub rect: Option<Rect>,
     #[serde(default)]
-    pub frame_tested: Option<bool>,
-    #[serde(default)]
     pub frame_has_focusable: Option<bool>,
-    #[serde(default)]
-    pub media_duration_secs: Option<f32>,
 }
 
 impl Node {
@@ -194,8 +188,6 @@ impl PartialEq for DocumentCache {
 pub struct Document {
     pub nodes: Vec<Node>,
     pub root: NodeId,
-    #[serde(default)]
-    pub css_orientation_locked: bool,
     #[serde(skip)]
     cache: DocumentCache,
 }
@@ -206,7 +198,6 @@ impl Document {
         Self {
             nodes,
             root,
-            css_orientation_locked: false,
             cache: DocumentCache::default(),
         }
     }
@@ -378,19 +369,29 @@ impl Document {
             .and_then(|ids| ids.first().copied())
     }
 
-    /// Returns ancestor node IDs from immediate parent up to root.
-    pub fn ancestors(&self, start_id: NodeId) -> Vec<NodeId> {
-        let mut out = Vec::new();
-        let mut id = start_id;
-        while let Some(parent_id) = self.node(id).and_then(|n| n.parent) {
-            if parent_id == start_id || out.len() >= MAX_TRAVERSAL_DEPTH || out.contains(&parent_id)
-            {
-                break;
+    /// Iterates over ancestor node IDs from immediate parent up to root without allocating.
+    pub fn ancestors(&self, start_id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut current = start_id;
+        let mut slow = Some(start_id);
+        let mut steps = 0usize;
+        std::iter::from_fn(move || {
+            if steps >= MAX_TRAVERSAL_DEPTH {
+                return None;
             }
-            out.push(parent_id);
-            id = parent_id;
-        }
-        out
+            let parent_id = self.node(current)?.parent?;
+            if parent_id == start_id || parent_id == current {
+                return None;
+            }
+            steps += 1;
+            current = parent_id;
+            if steps.is_multiple_of(2) {
+                slow = slow.and_then(|s| self.node(s).and_then(|n| n.parent));
+            }
+            if slow == Some(parent_id) {
+                return None;
+            }
+            Some(parent_id)
+        })
     }
 
     /// Returns `true` if `id` is visually/DOM rendered (not hidden via `hidden`,
@@ -621,7 +622,6 @@ mod tests {
             ]
         }"##;
         let doc: Document = serde_json::from_str(json).expect("compact IR should deserialize");
-        assert!(!doc.css_orientation_locked);
         assert_eq!(doc.nodes[0].parent, None);
         assert_eq!(doc.nodes[2].children, Vec::<usize>::new());
         assert!(doc.nodes[2].attrs.is_empty());

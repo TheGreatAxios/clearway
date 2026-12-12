@@ -6,9 +6,8 @@ use std::collections::BTreeMap;
 
 use clearway::accname::accessible_name;
 use clearway::contrast::{composite_over, contrast_ratio, relative_luminance};
-use clearway::rules::builtin_rules;
 use clearway::{
-    AuditOptions, BUILTIN_RULES, ComputedStyle, Document, Rect, Rgba, RuleLevel, audit_document,
+    AuditOptions, ComputedStyle, Document, RULES, Rect, Rgba, RuleLevel, audit_document,
     audit_html, parse_html,
 };
 
@@ -27,13 +26,8 @@ fn page(body: &str) -> String {
 }
 
 #[test]
-fn registry_matches_builtin_metadata() {
-    let rules = builtin_rules();
-    assert_eq!(rules.len(), BUILTIN_RULES.len());
-    assert!(rules.len() >= 25);
-    for (rule, meta) in rules.iter().zip(BUILTIN_RULES.iter()) {
-        assert_eq!(rule.meta().id, meta.id);
-    }
+fn registry_has_consistent_rules() {
+    assert!(RULES.len() >= 100);
 }
 
 #[test]
@@ -407,7 +401,7 @@ fn audit_options_tag_filtering_and_disabled_rules() {
         },
     );
     assert!(report.summary.rules_run > 0);
-    assert!(report.summary.rules_run < BUILTIN_RULES.len());
+    assert!(report.summary.rules_run < RULES.len());
     assert!(report.violations.iter().all(|v| v.rule_id != "image-alt"));
     assert!(
         report
@@ -460,10 +454,7 @@ fn ir_extended_fields_backwards_compatible_serde() {
         "root": 0
     }"##;
     let doc: Document = serde_json::from_str(legacy_json).expect("legacy IR should deserialize");
-    assert!(!doc.css_orientation_locked);
-    assert_eq!(doc.nodes[1].frame_tested, None);
     assert_eq!(doc.nodes[1].frame_has_focusable, None);
-    assert_eq!(doc.nodes[1].media_duration_secs, None);
     let cs = doc.nodes[1].computed.as_ref().expect("computed exists");
     assert_eq!(cs.text_decoration_line, None);
     assert_eq!(cs.overflow_x, None);
@@ -471,10 +462,8 @@ fn ir_extended_fields_backwards_compatible_serde() {
 }
 
 #[test]
-fn conformance_profile_and_w3c_spec_edge_cases() {
-    use clearway::ConformanceProfile;
-
-    // 0. ConformanceProfile: placeholder-only input fails in Standard (default), passes in W3cAct
+fn placeholder_label_option_and_w3c_spec_edge_cases() {
+    // 0. allow_placeholder_label: placeholder-only input fails by default, passes when enabled
     let placeholder_input = page(r#"<input type="text" placeholder="Search query">"#);
     let standard_report = audit_html(&placeholder_input, &AuditOptions::default());
     assert_eq!(
@@ -488,7 +477,7 @@ fn conformance_profile_and_w3c_spec_edge_cases() {
     let act_report = audit_html(
         &placeholder_input,
         &AuditOptions {
-            profile: ConformanceProfile::W3cAct,
+            allow_placeholder_label: true,
             ..AuditOptions::default()
         },
     );
