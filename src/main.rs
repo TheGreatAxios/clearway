@@ -5,7 +5,7 @@
 //! Uses `clap` and `squelch` for TTY-aware formatting (`toon` and `json`) and
 //! `--llms`/`--schema` discovery, while preserving SARIF 2.1.0 output via `--sarif`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read};
@@ -13,9 +13,10 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use clearway::{
-    AuditOptions, AuditReport, Document, RULES, RuleLevel, RuleMeta, audit_document, audit_html,
-    to_sarif_json,
+    AuditOptions, AuditReport, Document, Impact, RULES, RuleLevel, RuleMeta, Violation,
+    audit_document, audit_html, to_sarif_json,
 };
+use squelch::style::{Align, Badge, Bar, Card, Color, Palette, Style, Table};
 use squelch::{Squelch, SquelchArgs, SquelchError};
 
 /// Maximum input size accepted from a file or stdin (64 MiB).
@@ -107,56 +108,223 @@ fn read_input(path: &str) -> Result<String, SquelchError> {
     }
 }
 
-fn format_rules_text(rules: &[RuleMeta]) -> String {
-    let mut out = String::new();
-    let _ = writeln!(out, "Built-in rules ({}):", rules.len());
-    for rule in rules {
-        let default_state = if rule.enabled_by_default { "on" } else { "off" };
-        let _ = writeln!(
-            out,
-            "  {:<24} {:<22} [{:?}] [default:{default_state}] {} [tags: {}]",
-            rule.id,
-            rule.wcag,
-            rule.impact,
-            rule.help,
-            rule.tags.join(", ")
-        );
+fn impact_badge(impact: Impact) -> String {
+    let (label, fg, bg) = match impact {
+        Impact::Critical => ("CRITICAL", Color::Ansi(15), Palette::ERROR),
+        Impact::Serious => ("SERIOUS", Color::Ansi(15), Palette::ERROR),
+        Impact::Moderate => ("MODERATE", Color::Ansi(0), Palette::WARN),
+        Impact::Minor => ("MINOR", Color::Ansi(0), Palette::INFO),
+    };
+    Badge::new(label).fg(fg).bg(bg).render()
+}
+
+fn level_badge(level: RuleLevel) -> String {
+    let (label, fg, bg) = match level {
+        RuleLevel::Error => ("ERROR", Color::Ansi(15), Palette::ERROR),
+        RuleLevel::Warn => ("WARN", Color::Ansi(0), Palette::WARN),
+        RuleLevel::Off => ("OFF", Color::Ansi(15), Palette::MUTED),
+    };
+    Badge::new(label).fg(fg).bg(bg).render()
+}
+
+fn ratio_f64(numerator: usize, denominator: usize) -> f64 {
+    if denominator == 0 {
+        return 1.0;
     }
-    out
+    let num = f64::from(u32::try_from(numerator).unwrap_or(u32::MAX));
+    let den = f64::from(u32::try_from(denominator).unwrap_or(u32::MAX));
+    num / den
+}
+
+fn format_rules_text(rules: &[RuleMeta]) -> String {
+    let muted = Style::new().fg(Palette::MUTED);
+    let bold = Style::new().bold();
+    let enabled_count = rules.iter().filter(|r| r.enabled_by_default).count();
+    let optional_count = rules.len().saturating_sub(enabled_count);
+
+    let card = Card::new("clearway rules")
+        .line(format!(
+            "{} built-in  {}  {} default on  {}  {} optional",
+            bold.render(&rules.len().to_string()),
+            muted.render("·"),
+            Style::new()
+                .fg(Palette::SUCCESS)
+                .bold()
+                .render(&enabled_count.to_string()),
+            muted.render("·"),
+            muted.render(&optional_count.to_string()),
+        ))
+        .render();
+
+    let mut table = Table::new(["Rule", "WCAG", "Impact", "Default", "Help", "Tags"])
+        .align_col(3, Align::Center);
+    for rule in rules {
+        let default_badge = if rule.enabled_by_default {
+            Badge::new("ON")
+                .fg(Color::Ansi(0))
+                .bg(Palette::SUCCESS)
+                .render()
+        } else {
+            Badge::new("OFF")
+                .fg(Color::Ansi(15))
+                .bg(Palette::MUTED)
+                .render()
+        };
+        table = table.row([
+            bold.render(rule.id),
+            muted.render(rule.wcag),
+            impact_badge(rule.impact),
+            default_badge,
+            rule.help.to_owned(),
+            muted.render(&rule.tags.join(", ")),
+        ]);
+    }
+
+    format!("{card}\n\n{}\n", table.render())
+}
+
+fn format_violation_detail(v: &Violation, muted: &Style) -> String {
+    format!(
+        "{}\n{} {}\n{} {}\n{} {}",
+        v.help,
+        muted.render("selector:"),
+        v.selector,
+        muted.render("detail:  "),
+        v.description,
+        muted.render("snippet: "),
+        v.html_snippet,
+    )
+}
+
+fn format_findings_table(
+    violations: &[Violation],
+    is_review: bool,
+    bold: &Style,
+    muted: &Style,
+) -> String {
+    let mut table = Table::new(["Level", "Impact", "Rule", "Details"]);
+    let review_badge = Badge::new("REVIEW")
+        .fg(Color::Ansi(0))
+        .bg(Palette::INFO)
+        .render();
+    for v in violations {
+        let badge = if is_review {
+            review_badge.clone()
+        } else {
+            level_badge(v.level)
+        };
+        table = table.row([
+            badge,
+            impact_badge(v.impact),
+            bold.render(&v.rule_id),
+            format_violation_detail(v, muted),
+        ]);
+    }
+    table.render()
 }
 
 fn format_text_report(report: &AuditReport) -> String {
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "clearway: {} violation(s), {} warning(s), {} incomplete across {} rules ({} elements checked)",
-        report.summary.violations,
-        report.summary.warnings,
-        report.summary.incomplete,
-        report.summary.rules_run,
-        report.summary.nodes_checked
+    let muted = Style::new().fg(Palette::MUTED);
+    let bold = Style::new().bold();
+
+    let status_badge = if report.summary.violations > 0 {
+        Badge::new("FAILED")
+            .fg(Color::Ansi(15))
+            .bg(Palette::ERROR)
+            .render()
+    } else if report.summary.warnings > 0 {
+        Badge::new("WARN")
+            .fg(Color::Ansi(0))
+            .bg(Palette::WARN)
+            .render()
+    } else {
+        Badge::new("PASSED")
+            .fg(Color::Ansi(0))
+            .bg(Palette::SUCCESS)
+            .render()
+    };
+
+    let failing_rules: BTreeSet<&str> = report
+        .violations
+        .iter()
+        .map(|v| v.rule_id.as_ref())
+        .collect();
+    let passed_rules = report
+        .summary
+        .rules_run
+        .saturating_sub(failing_rules.len());
+    let pass_ratio = ratio_f64(passed_rules, report.summary.rules_run);
+    let pct = (pass_ratio * 100.0).round();
+    let bar_fg = if report.summary.violations > 0 {
+        Palette::ERROR
+    } else if report.summary.warnings > 0 {
+        Palette::WARN
+    } else {
+        Palette::SUCCESS
+    };
+    let bar = Bar::new(pass_ratio, 20).fill_fg(bar_fg).render();
+
+    let card_border = if report.summary.violations > 0 {
+        Palette::ERROR
+    } else {
+        Palette::BORDER
+    };
+    let sep = muted.render("·");
+    let counts_line = format!(
+        "{}  {sep}  {}  {sep}  {}",
+        Style::new()
+            .fg(Palette::ERROR)
+            .bold()
+            .render(&format!("{} violation(s)", report.summary.violations)),
+        Style::new()
+            .fg(Palette::WARN)
+            .bold()
+            .render(&format!("{} warning(s)", report.summary.warnings)),
+        Style::new()
+            .fg(Palette::INFO)
+            .bold()
+            .render(&format!("{} incomplete", report.summary.incomplete)),
     );
-    for v in &report.violations {
-        let tag = match v.level {
-            RuleLevel::Error => "ERROR",
-            RuleLevel::Warn => "WARN ",
-            RuleLevel::Off => "OFF  ",
-        };
-        let _ = writeln!(out, "  [{tag}] ({:?}) {} — {}", v.impact, v.rule_id, v.help);
-        let _ = writeln!(out, "          selector: {}", v.selector);
-        let _ = writeln!(out, "          detail:   {}", v.description);
-        let _ = writeln!(out, "          snippet:  {}", v.html_snippet);
-    }
-    for v in &report.incomplete {
+    let scope_line = muted.render(&format!(
+        "{} rules run · {} elements checked",
+        report.summary.rules_run, report.summary.nodes_checked
+    ));
+
+    let card = Card::new("clearway")
+        .border_fg(card_border)
+        .line(format!("{status_badge}  {bar}  {pct:.0}% rules clean"))
+        .line(counts_line)
+        .line(scope_line)
+        .render();
+
+    let mut out = String::new();
+    let _ = writeln!(out, "{card}");
+
+    if !report.violations.is_empty() {
+        let _ = writeln!(out, "\n{}", bold.render("Findings"));
         let _ = writeln!(
             out,
-            "  [REVIEW] ({:?}) {} — {}",
-            v.impact, v.rule_id, v.help
+            "{}",
+            format_findings_table(&report.violations, false, &bold, &muted)
         );
-        let _ = writeln!(out, "           selector: {}", v.selector);
-        let _ = writeln!(out, "           detail:   {}", v.description);
-        let _ = writeln!(out, "           snippet:  {}", v.html_snippet);
     }
+
+    if !report.incomplete.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{}",
+            Style::new()
+                .fg(Palette::INFO)
+                .bold()
+                .render("Needs Review")
+        );
+        let _ = writeln!(
+            out,
+            "{}",
+            format_findings_table(&report.incomplete, true, &bold, &muted)
+        );
+    }
+
     out
 }
 
@@ -240,10 +408,11 @@ mod tests {
     use std::io::Cursor;
 
     use clap::Parser;
-    use clearway::{AuditOptions, audit_html};
+    use clearway::{AuditOptions, RULES, RuleMeta, audit_html};
+    use squelch::style::strip_ansi;
     use squelch::{Format, Squelch, SquelchArgs};
 
-    use super::{Cli, format_text_report, normalize_tags, read_bounded};
+    use super::{Cli, format_rules_text, format_text_report, normalize_tags, read_bounded};
 
     #[test]
     fn read_bounded_enforces_size_limit() {
@@ -318,8 +487,17 @@ mod tests {
             .render_to_string(&report, format_text_report);
         assert!(human.is_ok());
         if let Ok(text) = human {
-            assert!(text.starts_with("clearway:"));
-            assert!(text.contains("image-alt"));
+            let plain = strip_ansi(&text);
+            assert!(plain.contains('╭'));
+            assert!(plain.contains("clearway"));
+            assert!(plain.contains("FAILED"));
+            assert!(plain.contains("image-alt"));
         }
+
+        let rules: Vec<RuleMeta> = RULES.iter().map(|r| r.meta).collect();
+        let rules_text = strip_ansi(&format_rules_text(&rules));
+        assert!(rules_text.contains('╭'));
+        assert!(rules_text.contains("clearway rules"));
+        assert!(rules_text.contains("image-alt"));
     }
 }

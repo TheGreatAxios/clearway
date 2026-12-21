@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "clearway"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Fast, browser-agnostic, pure-Rust accessibility engine for HTML5 and DOM IR snapshots."
@@ -30,7 +30,7 @@ ego-tree = "0.10"
 scraper = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-squelch = { version = "0.2", optional = true }
+squelch = { version = "0.3", features = ["style"], optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -44,6 +44,10 @@ perf = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 wildcard_imports = "deny"
 unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
